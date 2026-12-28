@@ -1,0 +1,571 @@
+package db
+
+import (
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+type User struct {
+	ID           int64     `json:"id"`
+	Username     string    `json:"username"`
+	Email        string    `json:"email"`
+	PasswordHash string    `json:"-"`
+	Role         string    `json:"role"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type Website struct {
+	ID             int64     `json:"id"`
+	UserID         int64     `json:"user_id"`
+	Domain         string    `json:"domain"`
+	DocRoot        string    `json:"doc_root"`
+	WebEngine      string    `json:"web_engine"`
+	RuntimeType    string    `json:"runtime_type"`
+	RuntimeVersion string    `json:"runtime_version"`
+	SSLEnabled     bool      `json:"ssl_enabled"`
+	SSLProvider    string    `json:"ssl_provider"`
+	SSLAutoRenew   bool      `json:"ssl_auto_renew"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type AppProcess struct {
+	ID          int64     `json:"id"`
+	WebsiteID   int64     `json:"website_id"`
+	Name        string    `json:"name"`
+	Runtime     string    `json:"runtime"`
+	WorkDir     string    `json:"work_dir"`
+	StartCmd    string    `json:"start_cmd"`
+	Port        int       `json:"port"`
+	SystemdUnit string    `json:"systemd_unit"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type DatabaseRecord struct {
+	ID            int64     `json:"id"`
+	UserID        int64     `json:"user_id"`
+	DBName        string    `json:"db_name"`
+	DBUser        string    `json:"db_user"`
+	Engine        string    `json:"engine"`
+	RemoteEnabled bool      `json:"remote_enabled"`
+	RemoteHost    string    `json:"remote_host"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type FirewallRule struct {
+	ID        int64     `json:"id"`
+	Backend   string    `json:"backend"`
+	RuleType  string    `json:"rule_type"`
+	Target    string    `json:"target"`
+	Action    string    `json:"action"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Store struct {
+	db *sql.DB
+}
+
+func Open(dataDir string) (*Store, error) {
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	_ = os.Chmod(dataDir, 0o750)
+
+	dbPath := filepath.Join(dataDir, "panel.db")
+	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	conn.SetMaxOpenConns(1)
+
+	if _, err := conn.Exec(schemaSQL); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	// Backfill columns for pre-existing DBs
+	_, _ = conn.Exec(`ALTER TABLE databases ADD COLUMN remote_enabled INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE databases ADD COLUMN remote_host TEXT NOT NULL DEFAULT 'localhost'`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN ssl_provider TEXT NOT NULL DEFAULT 'none'`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN ssl_auto_renew INTEGER NOT NULL DEFAULT 0`)
+
+	_ = os.Chmod(dbPath, 0o600)
+	return &Store{db: conn}, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) CountUsers() (int, error) {
+	var count int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
+	return count, err
+}
+
+// InitSuperAdmin atomically creates the first superadmin only if zero users exist.
+func (s *Store) InitSuperAdmin(username, email, passwordHash string) (*User, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		return nil, errors.New("setup already completed")
+	}
+	res, err := tx.Exec(
+		`INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, 'superadmin')`,
+		username, email, passwordHash,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &User{
+		ID:        id,
+		Username:  username,
+		Email:     email,
+		Role:      "superadmin",
+		Status:    "active",
+		CreatedAt: time.Now(),
+	}, nil
+}
+
+func (s *Store) CreateUser(username, email, passwordHash, role string) (*User, error) {
+	res, err := s.db.Exec(
+		`INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)`,
+		username, email, passwordHash, role,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &User{
+		ID:        id,
+		Username:  username,
+		Email:     email,
+		Role:      role,
+		Status:    "active",
+		CreatedAt: time.Now(),
+	}, nil
+}
+
+func (s *Store) GetUserByUsername(username string) (*User, error) {
+	var u User
+	err := s.db.QueryRow(
+		`SELECT id, username, email, password_hash, role, status, created_at FROM users WHERE username = ?`,
+		username,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query(`SELECT id, username, email, role, status, created_at FROM users ORDER BY id ASC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.Role, &u.Status, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
+func (s *Store) HasPermission(role, perm string) (bool, error) {
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM acl_permissions WHERE role = ? AND (permission_key = '*' OR permission_key = ?)`,
+		role, perm,
+	).Scan(&count)
+	return count > 0, err
+}
+
+func (s *Store) CreateWebsite(userID int64, domain, docRoot, engine, runtimeType, runtimeVersion string) (*Website, error) {
+	res, err := s.db.Exec(
+		`INSERT INTO websites (user_id, domain, doc_root, web_engine, runtime_type, runtime_version) VALUES (?, ?, ?, ?, ?, ?)`,
+		userID, domain, docRoot, engine, runtimeType, runtimeVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &Website{
+		ID:             id,
+		UserID:         userID,
+		Domain:         domain,
+		DocRoot:        docRoot,
+		WebEngine:      engine,
+		RuntimeType:    runtimeType,
+		RuntimeVersion: runtimeVersion,
+		SSLProvider:    "none",
+		Status:         "active",
+		CreatedAt:      time.Now(),
+	}, nil
+}
+
+func (s *Store) GetWebsiteForUser(domain string, userID int64, isAdmin bool) (*Website, error) {
+	var w Website
+	var sslInt, renewInt int
+	var err error
+	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites WHERE domain = ?`
+	if isAdmin {
+		err = s.db.QueryRow(base, domain).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+	} else {
+		err = s.db.QueryRow(base+` AND user_id = ?`, domain, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	w.SSLEnabled = sslInt == 1
+	w.SSLAutoRenew = renewInt == 1
+	return &w, nil
+}
+
+func (s *Store) GetWebsiteByIDForUser(id, userID int64, isAdmin bool) (*Website, error) {
+	var w Website
+	var sslInt, renewInt int
+	var err error
+	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites WHERE id = ?`
+	if isAdmin {
+		err = s.db.QueryRow(base, id).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+	} else {
+		err = s.db.QueryRow(base+` AND user_id = ?`, id, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	w.SSLEnabled = sslInt == 1
+	w.SSLAutoRenew = renewInt == 1
+	return &w, nil
+}
+
+func (s *Store) ListWebsites(userID int64, isAdmin bool) ([]Website, error) {
+	query := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites`
+	var rows *sql.Rows
+	var err error
+	if isAdmin {
+		rows, err = s.db.Query(query + ` ORDER BY id DESC LIMIT 500`)
+	} else {
+		rows, err = s.db.Query(query+` WHERE user_id = ? ORDER BY id DESC LIMIT 500`, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []Website
+	for rows.Next() {
+		var w Website
+		var sslInt, renewInt int
+		if err := rows.Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		w.SSLEnabled = sslInt == 1
+		w.SSLAutoRenew = renewInt == 1
+		list = append(list, w)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) UpdateWebsiteSSL(domain, provider string, enabled, autoRenew bool) error {
+	e, r := 0, 0
+	if enabled {
+		e = 1
+	}
+	if autoRenew {
+		r = 1
+	}
+	_, err := s.db.Exec(`UPDATE websites SET ssl_enabled = ?, ssl_provider = ?, ssl_auto_renew = ? WHERE domain = ?`, e, provider, r, domain)
+	return err
+}
+
+func (s *Store) UpdateWebsitePHP(domain, version string) error {
+	_, err := s.db.Exec(`UPDATE websites SET runtime_version = ? WHERE domain = ?`, version, domain)
+	return err
+}
+
+func (s *Store) UpdateWebsiteStatus(domain, status string) error {
+	_, err := s.db.Exec(`UPDATE websites SET status = ? WHERE domain = ?`, status, domain)
+	return err
+}
+
+func (s *Store) DeleteWebsite(domain string) error {
+	_, err := s.db.Exec(`DELETE FROM websites WHERE domain = ?`, domain)
+	return err
+}
+
+func (s *Store) CreateAppProcess(websiteID int64, name, runtime, workDir, startCmd string, port int, unit string) (*AppProcess, error) {
+	res, err := s.db.Exec(
+		`INSERT INTO app_processes (website_id, name, runtime, work_dir, start_cmd, port, systemd_unit, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'configured')`,
+		websiteID, name, runtime, workDir, startCmd, port, unit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &AppProcess{
+		ID:          id,
+		WebsiteID:   websiteID,
+		Name:        name,
+		Runtime:     runtime,
+		WorkDir:     workDir,
+		StartCmd:    startCmd,
+		Port:        port,
+		SystemdUnit: unit,
+		Status:      "configured",
+		CreatedAt:   time.Now(),
+	}, nil
+}
+
+func (s *Store) ListAppProcesses(userID int64, isAdmin bool) ([]AppProcess, error) {
+	q := `SELECT a.id, a.website_id, a.name, a.runtime, a.work_dir, a.start_cmd, a.port, a.systemd_unit, a.status, a.created_at
+	      FROM app_processes a JOIN websites w ON w.id = a.website_id`
+	var rows *sql.Rows
+	var err error
+	if isAdmin {
+		rows, err = s.db.Query(q + ` ORDER BY a.id DESC LIMIT 500`)
+	} else {
+		rows, err = s.db.Query(q+` WHERE w.user_id = ? ORDER BY a.id DESC LIMIT 500`, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []AppProcess
+	for rows.Next() {
+		var a AppProcess
+		if err := rows.Scan(&a.ID, &a.WebsiteID, &a.Name, &a.Runtime, &a.WorkDir, &a.StartCmd, &a.Port, &a.SystemdUnit, &a.Status, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, a)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) GetAppForUser(name string, userID int64, isAdmin bool) (*AppProcess, error) {
+	var a AppProcess
+	q := `SELECT a.id, a.website_id, a.name, a.runtime, a.work_dir, a.start_cmd, a.port, a.systemd_unit, a.status, a.created_at
+	      FROM app_processes a JOIN websites w ON w.id = a.website_id WHERE a.name = ?`
+	var err error
+	if isAdmin {
+		err = s.db.QueryRow(q, name).Scan(&a.ID, &a.WebsiteID, &a.Name, &a.Runtime, &a.WorkDir, &a.StartCmd, &a.Port, &a.SystemdUnit, &a.Status, &a.CreatedAt)
+	} else {
+		err = s.db.QueryRow(q+` AND w.user_id = ?`, name, userID).Scan(&a.ID, &a.WebsiteID, &a.Name, &a.Runtime, &a.WorkDir, &a.StartCmd, &a.Port, &a.SystemdUnit, &a.Status, &a.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *Store) CreateDatabaseRecord(userID int64, dbName, dbUser, engine string) (*DatabaseRecord, error) {
+	if engine == "" {
+		engine = "mariadb"
+	}
+	res, err := s.db.Exec(
+		`INSERT INTO databases (user_id, db_name, db_user, engine) VALUES (?, ?, ?, ?)`,
+		userID, dbName, dbUser, engine,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &DatabaseRecord{
+		ID:         id,
+		UserID:     userID,
+		DBName:     dbName,
+		DBUser:     dbUser,
+		Engine:     engine,
+		RemoteHost: "localhost",
+		CreatedAt:  time.Now(),
+	}, nil
+}
+
+func (s *Store) GetDatabaseForUser(dbName string, userID int64, isAdmin bool) (*DatabaseRecord, error) {
+	var d DatabaseRecord
+	var remInt int
+	q := `SELECT id, user_id, db_name, db_user, engine, remote_enabled, remote_host, created_at FROM databases WHERE db_name = ?`
+	var err error
+	if isAdmin {
+		err = s.db.QueryRow(q, dbName).Scan(&d.ID, &d.UserID, &d.DBName, &d.DBUser, &d.Engine, &remInt, &d.RemoteHost, &d.CreatedAt)
+	} else {
+		err = s.db.QueryRow(q+` AND user_id = ?`, dbName, userID).Scan(&d.ID, &d.UserID, &d.DBName, &d.DBUser, &d.Engine, &remInt, &d.RemoteHost, &d.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.RemoteEnabled = remInt == 1
+	return &d, nil
+}
+
+func (s *Store) ListDatabaseRecords(userID int64, isAdmin bool) ([]DatabaseRecord, error) {
+	q := `SELECT id, user_id, db_name, db_user, engine, remote_enabled, remote_host, created_at FROM databases`
+	var rows *sql.Rows
+	var err error
+	if isAdmin {
+		rows, err = s.db.Query(q + ` ORDER BY id DESC LIMIT 500`)
+	} else {
+		rows, err = s.db.Query(q+` WHERE user_id = ? ORDER BY id DESC LIMIT 500`, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []DatabaseRecord
+	for rows.Next() {
+		var d DatabaseRecord
+		var remInt int
+		if err := rows.Scan(&d.ID, &d.UserID, &d.DBName, &d.DBUser, &d.Engine, &remInt, &d.RemoteHost, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		d.RemoteEnabled = remInt == 1
+		list = append(list, d)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) UpdateDatabaseRemote(dbName string, enabled bool, host string) error {
+	remInt := 0
+	if enabled {
+		remInt = 1
+	} else {
+		host = "localhost"
+	}
+	_, err := s.db.Exec(`UPDATE databases SET remote_enabled = ?, remote_host = ? WHERE db_name = ?`, remInt, host, dbName)
+	return err
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
+}
+
+func (s *Store) GetSetting(key string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+func (s *Store) UpsertFirewallRule(backend, ruleType, target, action string) error {
+	if backend == "" {
+		backend = "firewalld"
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO firewall_rules (backend, rule_type, target, action) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(backend, rule_type, target) DO UPDATE SET action = excluded.action`,
+		backend, ruleType, target, action,
+	)
+	return err
+}
+
+func (s *Store) ListFirewallRules() ([]FirewallRule, error) {
+	rows, err := s.db.Query(`SELECT id, backend, rule_type, target, action, created_at FROM firewall_rules ORDER BY id DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []FirewallRule
+	for rows.Next() {
+		var r FirewallRule
+		if err := rows.Scan(&r.ID, &r.Backend, &r.RuleType, &r.Target, &r.Action, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) DeleteFirewallRule(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM firewall_rules WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) Insights() (map[string]int, error) {
+	out := map[string]int{"users": 0, "websites": 0, "databases": 0, "apps": 0, "firewall_rules": 0}
+	var u, w, d, a, f int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&u)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM websites`).Scan(&w)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM databases`).Scan(&d)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM app_processes`).Scan(&a)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM firewall_rules`).Scan(&f)
+	out["users"] = u
+	out["websites"] = w
+	out["databases"] = d
+	out["apps"] = a
+	out["firewall_rules"] = f
+	return out, nil
+}
+
+func (s *Store) SaveSession(tokenHash string, userID int64, expiresAt time.Time) error {
+	_, err := s.db.Exec(
+		`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET expires_at = excluded.expires_at`,
+		tokenHash, userID, expiresAt.UTC(),
+	)
+	return err
+}
+
+func (s *Store) GetSessionUser(tokenHash string) (*User, error) {
+	var u User
+	var exp time.Time
+	err := s.db.QueryRow(
+		`SELECT u.id, u.username, u.email, u.password_hash, u.role, u.status, u.created_at, s.expires_at
+		 FROM sessions s JOIN users u ON u.id = s.user_id
+		 WHERE s.token = ? AND u.status = 'active'`,
+		tokenHash,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.CreatedAt, &exp)
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().UTC().After(exp) {
+		_ = s.DeleteSession(tokenHash)
+		return nil, sql.ErrNoRows
+	}
+	return &u, nil
+}
+
+func (s *Store) DeleteSession(tokenHash string) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE token = ?`, tokenHash)
+	return err
+}
+
+func (s *Store) LogAudit(userID *int64, action, target, ip string) {
+	_, _ = s.db.Exec(
+		`INSERT INTO audit_logs (user_id, action, target, ip_address) VALUES (?, ?, ?, ?)`,
+		userID, action, target, ip,
+	)
+}

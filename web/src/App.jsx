@@ -1,0 +1,2233 @@
+import { useEffect, useState } from 'react'
+import {
+  Activity,
+  Archive,
+  ArrowLeft,
+  Copy,
+  Cpu,
+  Database,
+  Edit3,
+  FilePlus,
+  FolderOpen,
+  FolderPlus,
+  Globe,
+  HardDrive,
+  Home,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  Move,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Terminal,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react'
+
+const navGroups = [
+  {
+    title: 'HOSTING',
+    items: [
+      { id: 'overview', label: 'Dashboard', icon: Activity },
+      { id: 'websites', label: 'Websites', icon: Globe },
+      { id: 'apps', label: 'App Runtimes', icon: Terminal },
+      { id: 'databases', label: 'Databases (Multi-DB)', icon: Database },
+      { id: 'files', label: 'File Manager & FTP', icon: FolderOpen },
+    ],
+  },
+  {
+    title: 'SYSTEM',
+    items: [
+      { id: 'services', label: 'Services & PHP', icon: Settings },
+      { id: 'ssl', label: 'SSL Certificates', icon: Lock },
+      { id: 'dns', label: 'PowerDNS', icon: Server },
+      { id: 'firewall', label: 'Firewall', icon: Shield },
+      { id: 'email', label: 'SMTP Relay', icon: Mail },
+    ],
+  },
+  {
+    title: 'ACCOUNT',
+    items: [{ id: 'users', label: 'Users & ACLs', icon: Users }],
+  },
+]
+
+const allNavItems = navGroups.flatMap((g) => g.items)
+
+export default function App() {
+  const [loading, setLoading] = useState(true)
+  const [needsSetup, setNeedsSetup] = useState(false)
+  const [user, setUser] = useState(null)
+  const [active, setActive] = useState('overview')
+  const [menuQuery, setMenuQuery] = useState('')
+  const [sysInfo, setSysInfo] = useState(null)
+  const [insights, setInsights] = useState({ users: 0, websites: 0, databases: 0, apps: 0, firewall_rules: 0 })
+  const [agentError, setAgentError] = useState('')
+
+  const [usersList, setUsersList] = useState([])
+  const [websites, setWebsites] = useState([])
+  const [appsList, setAppsList] = useState([])
+  const [dbList, setDbList] = useState([])
+  const [filesList, setFilesList] = useState([])
+  const [phpVersions, setPhpVersions] = useState([])
+  const [servicesList, setServicesList] = useState([])
+  const [fwRules, setFwRules] = useState([])
+
+  // Auth & User Creation
+  const [username, setUsername] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [newUserName, setNewUserName] = useState('')
+  const [newUserEmail, setNewUserEmail] = useState('')
+  const [newUserPass, setNewUserPass] = useState('')
+  const [newUserRole, setNewUserRole] = useState('user')
+  const [userMsg, setUserMsg] = useState('')
+
+  // Website & SSL
+  const [siteDomain, setSiteDomain] = useState('')
+  const [siteEngine, setSiteEngine] = useState('nginx')
+  const [siteRuntime, setSiteRuntime] = useState('php')
+  const [siteRuntimeVer, setSiteRuntimeVer] = useState('8.3')
+  const [siteProxyPort, setSiteProxyPort] = useState('3000')
+  const [siteMsg, setSiteMsg] = useState('')
+  const [siteSearch, setSiteSearch] = useState('')
+  const [showCreateSite, setShowCreateSite] = useState(false)
+  const [managedSite, setManagedSite] = useState(null)
+  const [siteTab, setSiteTab] = useState('overview') // overview | ssl | config
+  const [sslEmail, setSslEmail] = useState('')
+  const [sslAutoRenew, setSslAutoRenew] = useState(true)
+  const [sslCertPEM, setSslCertPEM] = useState('')
+  const [sslKeyPEM, setSslKeyPEM] = useState('')
+  const [sslCABundle, setSslCABundle] = useState('')
+  const [sslMsg, setSslMsg] = useState('')
+  const [sslTargetDomain, setSslTargetDomain] = useState('')
+  const [siteGitURL, setSiteGitURL] = useState('')
+  const [laravelVer, setLaravelVer] = useState('13.x')
+  const [siteAppMsg, setSiteAppMsg] = useState('')
+
+  // Services & PHP
+  const [svcMsg, setSvcMsg] = useState('')
+  const [switchConfirm, setSwitchConfirm] = useState(null) // { from, to }
+  const [phpCfgVer, setPhpCfgVer] = useState('8.3')
+  const [phpMem, setPhpMem] = useState('256M')
+  const [phpUpload, setPhpUpload] = useState('64M')
+  const [phpPost, setPhpPost] = useState('64M')
+  const [phpExec, setPhpExec] = useState('60')
+  const [phpVars, setPhpVars] = useState('3000')
+  const [phpMsg, setPhpMsg] = useState('')
+
+  // Apps
+  const [appName, setAppName] = useState('')
+  const [appRuntime, setAppRuntime] = useState('nodejs')
+  const [appWorkDir, setAppWorkDir] = useState('/home/admin/web/wa.niagapulse.com/app')
+  const [appStartCmd, setAppStartCmd] = useState('/usr/bin/node index.js')
+  const [appPort, setAppPort] = useState('3000')
+  const [appMsg, setAppMsg] = useState('')
+
+  // Databases
+  const [dbEngine, setDbEngine] = useState('mariadb')
+  const [dbName, setDbName] = useState('')
+  const [dbUser, setDbUser] = useState('')
+  const [dbPass, setDbPass] = useState('')
+  const [dbRemoteHost, setDbRemoteHost] = useState('%')
+  const [dbMsg, setDbMsg] = useState('')
+
+  // File Manager & FTP
+  const [filePath, setFilePath] = useState('')
+  const [fileMsg, setFileMsg] = useState('')
+  const [selectedFiles, setSelectedFiles] = useState([])
+  const [editingFile, setEditingFile] = useState(null)
+  const [showUploadModal, setShowUploadModal] = useState(false)
+  const [uploadQueue, setUploadQueue] = useState([])
+  const [ftpUser, setFtpUser] = useState('')
+  const [ftpSubDir, setFtpSubDir] = useState('')
+  const [ftpPass, setFtpPass] = useState('')
+  const [ftpMsg, setFtpMsg] = useState('')
+
+  // DNS
+  const [dnsDomain, setDnsDomain] = useState('')
+  const [dnsNs, setDnsNs] = useState('ns1.example.com')
+  const [recName, setRecName] = useState('@')
+  const [recType, setRecType] = useState('A')
+  const [recContent, setRecContent] = useState('')
+  const [dnsMsg, setDnsMsg] = useState('')
+
+  // Firewall
+  const [fwBackend, setFwBackend] = useState('firewalld')
+  const [fwPort, setFwPort] = useState('80')
+  const [fwProto, setFwProto] = useState('tcp')
+  const [fwIP, setFwIP] = useState('')
+  const [fwMsg, setFwMsg] = useState('')
+
+  // SMTP
+  const [smtpHost, setSmtpHost] = useState('')
+  const [smtpPort, setSmtpPort] = useState('587')
+  const [smtpUser, setSmtpUser] = useState('')
+  const [smtpPass, setSmtpPass] = useState('')
+  const [smtpFrom, setSmtpFrom] = useState('')
+  const [smtpTestTo, setSmtpTestTo] = useState('')
+  const [smtpMsg, setSmtpMsg] = useState('')
+
+  // Firewall Profile Modal
+  const [showFwProfileModal, setShowFwProfileModal] = useState(false)
+  const [fwAdminIP, setFwAdminIP] = useState('')
+
+  // Wizard & Busy
+  const [showWizard, setShowWizard] = useState(false)
+  const [wizardSelected, setWizardSelected] = useState(['nginx', 'php8.3', 'mariadb', 'adminer', 'firewalld'])
+  const [wizardRunning, setWizardRunning] = useState(false)
+  const [wizardLogs, setWizardLogs] = useState([])
+  const [busyKey, setBusyKey] = useState('')
+
+  async function apiFetch(url, options) {
+    const res = await fetch(url, options)
+    if (res.status === 401) setUser(null)
+    return res
+  }
+
+  async function withBusy(key, fn) {
+    if (busyKey) return
+    setBusyKey(key)
+    try {
+      await fn()
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  useEffect(() => {
+    bootstrap()
+  }, [])
+
+  async function bootstrap() {
+    setLoading(true)
+    try {
+      const setupRes = await fetch('/api/v1/setup/status')
+      const setupData = await setupRes.json()
+      if (setupData.needs_setup) {
+        setNeedsSetup(true)
+        setLoading(false)
+        return
+      }
+      const meRes = await fetch('/api/v1/auth/me')
+      if (meRes.ok) {
+        const meData = await meRes.json()
+        setUser(meData.user)
+        loadSystemInfo()
+        loadInsights()
+        checkNeedsServiceWizard()
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function loadSystemInfo() {
+    try {
+      const res = await apiFetch('/api/v1/system/info')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Agent offline')
+      setSysInfo(data)
+      setAgentError('')
+    } catch (err) {
+      setAgentError(err.message)
+    }
+  }
+
+  async function loadInsights() {
+    const res = await apiFetch('/api/v1/insights')
+    if (res.ok) setInsights(await res.json())
+  }
+
+  async function checkNeedsServiceWizard() {
+    try {
+      const [svcRes, phpRes] = await Promise.all([apiFetch('/api/v1/services'), apiFetch('/api/v1/php/versions')])
+      if (!svcRes.ok || !phpRes.ok) return
+      const svcs = (await svcRes.json()).services || []
+      const phps = (await phpRes.json()).versions || []
+      setServicesList(svcs)
+      setPhpVersions(phps)
+      const hasWeb = svcs.some((s) => (s.id === 'nginx' || s.id === 'apache2' || s.id === 'httpd') && s.installed)
+      if (!hasWeb && phps.length === 0) setShowWizard(true)
+    } catch {}
+  }
+
+  async function loadUsers() {
+    const res = await apiFetch('/api/v1/users')
+    if (res.ok) setUsersList((await res.json()).users || [])
+  }
+  async function loadWebsites() {
+    const res = await apiFetch('/api/v1/websites')
+    if (res.ok) setWebsites((await res.json()).websites || [])
+  }
+  async function loadPhpVersions() {
+    const res = await apiFetch('/api/v1/php/versions')
+    if (res.ok) setPhpVersions((await res.json()).versions || [])
+  }
+  async function loadServices() {
+    const res = await apiFetch('/api/v1/services')
+    if (res.ok) setServicesList((await res.json()).services || [])
+  }
+  async function loadPhpConfig(ver = phpCfgVer) {
+    const res = await apiFetch(`/api/v1/php/config?version=${encodeURIComponent(ver)}`)
+    if (res.ok) {
+      const d = await res.json()
+      setPhpMem(d.memory_limit || '256M')
+      setPhpUpload(d.upload_max_filesize || '64M')
+      setPhpPost(d.post_max_size || '64M')
+      setPhpExec(String(d.max_execution_time || 60))
+      setPhpVars(String(d.max_input_vars || 3000))
+    }
+  }
+  async function loadApps() {
+    const res = await apiFetch('/api/v1/apps')
+    if (res.ok) setAppsList((await res.json()).apps || [])
+  }
+  async function loadDatabases() {
+    const res = await apiFetch('/api/v1/databases')
+    if (res.ok) setDbList((await res.json()).databases || [])
+  }
+  async function loadFirewallRules() {
+    const res = await apiFetch('/api/v1/firewall/rules')
+    if (res.ok) setFwRules((await res.json()).rules || [])
+  }
+  async function loadSmtp() {
+    const res = await apiFetch('/api/v1/notify/smtp')
+    if (res.ok) {
+      const d = await res.json()
+      setSmtpHost(d.host || '')
+      setSmtpPort(String(d.port || 587))
+      setSmtpUser(d.username || '')
+      setSmtpFrom(d.from || '')
+    }
+  }
+  async function loadFiles(p = filePath) {
+    setFileMsg('')
+    setFilePath(p)
+    setSelectedFiles([])
+    const res = await apiFetch(`/api/v1/files?path=${encodeURIComponent(p)}`)
+    const data = await res.json()
+    if (!res.ok) {
+      setFileMsg(data.error || 'Gagal membaca direktori')
+      setFilesList([])
+      return
+    }
+    setFilesList(data.entries || [])
+  }
+
+  useEffect(() => {
+    if (!user) return
+    if (active === 'overview') {
+      loadSystemInfo()
+      loadInsights()
+    }
+    if (active === 'users') loadUsers()
+    if (active === 'websites' || active === 'ssl') loadWebsites()
+    if (active === 'services') {
+      loadPhpVersions()
+      loadServices()
+      loadPhpConfig(phpCfgVer)
+    }
+    if (active === 'apps') loadApps()
+    if (active === 'databases') loadDatabases()
+    if (active === 'files') loadFiles()
+    if (active === 'firewall') {
+      loadFirewallRules()
+      loadServices()
+    }
+    if (active === 'email') loadSmtp()
+  }, [user, active])
+
+  // Auth handlers
+  async function handleSetup(e) {
+    e.preventDefault()
+    setAuthError('')
+    const res = await fetch('/api/v1/setup/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, email, password }),
+    })
+    const data = await res.json()
+    if (!res.ok) return setAuthError(data.error || 'Setup failed')
+    setNeedsSetup(false)
+    setPassword('')
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault()
+    setAuthError('')
+    const res = await fetch('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    })
+    const data = await res.json()
+    if (!res.ok) return setAuthError(data.error || 'Login failed')
+    setUser(data.user)
+    setPassword('')
+    loadSystemInfo()
+    loadInsights()
+    checkNeedsServiceWizard()
+  }
+
+  async function handleLogout() {
+    await fetch('/api/v1/auth/logout', { method: 'POST' })
+    setUser(null)
+  }
+
+  async function handleCreateUser(e) {
+    e.preventDefault()
+    await withBusy('user.create', async () => {
+      setUserMsg('')
+      const res = await apiFetch('/api/v1/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: newUserName, email: newUserEmail, password: newUserPass, role: newUserRole }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setUserMsg(data.error || 'Gagal membuat user')
+      setNewUserName('')
+      setNewUserEmail('')
+      setNewUserPass('')
+      setUserMsg(`User ${data.user.username} (${data.user.role}) berhasil ditambahkan`)
+      loadUsers()
+      loadInsights()
+    })
+  }
+
+  // Website handlers
+  async function handleCreateWebsite(e) {
+    e.preventDefault()
+    await withBusy('website.create', async () => {
+      setSiteMsg('')
+      const res = await apiFetch('/api/v1/websites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain: siteDomain,
+          engine: siteEngine,
+          runtime_type: siteRuntime,
+          runtime_version: siteRuntimeVer,
+          proxy_port: Number(siteProxyPort) || 0,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setSiteMsg(data.error || 'Gagal membuat website')
+      setSiteDomain('')
+      setShowCreateSite(false)
+      setSiteMsg(`Website ${data.website.domain} berhasil dibuat (${data.website.web_engine})`)
+      loadWebsites()
+      loadInsights()
+    })
+  }
+
+  async function handleDeleteWebsite(domain, engine) {
+    if (!window.confirm(`Hapus website ${domain}?`)) return
+    await withBusy(`site.del.${domain}`, async () => {
+      const res = await apiFetch('/api/v1/websites', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, engine }),
+      })
+      if (res.ok) {
+        if (managedSite?.domain === domain) setManagedSite(null)
+        setSiteMsg(`Website ${domain} dihapus`)
+        loadWebsites()
+        loadInsights()
+      }
+    })
+  }
+
+  async function handleToggleSiteStatus(w) {
+    const next = w.status === 'active' ? 'suspended' : 'active'
+    await withBusy(`site.st.${w.domain}`, async () => {
+      const res = await apiFetch('/api/v1/websites/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: w.domain, status: next }),
+      })
+      if (res.ok) loadWebsites()
+    })
+  }
+
+  async function handleChangeSitePHP(domain, engine, version) {
+    await withBusy('site.php', async () => {
+      const res = await apiFetch('/api/v1/websites/php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, engine, version }),
+      })
+      const d = await res.json()
+      setSiteMsg(res.ok ? `PHP untuk ${domain} diubah ke ${version}` : d.error || 'Gagal ubah PHP')
+      loadWebsites()
+    })
+  }
+
+  async function handleIssueLetsEncrypt(e, domain, webroot) {
+    e.preventDefault()
+    await withBusy('ssl.le', async () => {
+      setSslMsg('')
+      const res = await apiFetch('/api/v1/ssl/letsencrypt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, webroot, email: sslEmail || user.email, auto_renew: sslAutoRenew }),
+      })
+      const d = await res.json()
+      setSslMsg(res.ok ? `Let's Encrypt SSL aktif untuk ${domain}${sslAutoRenew ? ' (Auto-Renew ON)' : ''}` : d.error || 'Gagal issue SSL')
+      loadWebsites()
+    })
+  }
+
+  async function handleUploadCustomSSL(e, domain) {
+    e.preventDefault()
+    await withBusy('ssl.custom', async () => {
+      setSslMsg('')
+      const res = await apiFetch('/api/v1/ssl/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, cert_pem: sslCertPEM, key_pem: sslKeyPEM, ca_bundle: sslCABundle }),
+      })
+      const d = await res.json()
+      setSslMsg(res.ok ? `Custom/Paid SSL terpasang untuk ${domain}` : d.error || 'Gagal pasang Custom SSL')
+      loadWebsites()
+    })
+  }
+
+  async function handleInstallSiteApp(appID, docRoot) {
+    await withBusy(`site.app.${appID}`, async () => {
+      setSiteAppMsg(`Mengunduh & memasang ${appID} dari repo resmi...`)
+      const res = await apiFetch('/api/v1/websites/install-app', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: appID, doc_root: docRoot, git_url: siteGitURL, version: appID === 'laravel' ? laravelVer : '' }),
+      })
+      const d = await res.json()
+      setSiteAppMsg(res.ok ? d.message || `${appID} berhasil dipasang` : d.error || `Gagal pasang ${appID}`)
+    })
+  }
+
+  // Services & PHP
+  async function handleServiceControl(service, action, skipSwitchCheck = false) {
+    if (!skipSwitchCheck && (action === 'start' || action === 'restart')) {
+      const apacheSvc = servicesList.find((s) => s.id === 'apache2' || s.id === 'httpd')
+      const nginxSvc = servicesList.find((s) => s.id === 'nginx')
+      if (service === 'nginx' && apacheSvc?.active) {
+        setSwitchConfirm({ from: apacheSvc.id, fromLabel: apacheSvc.label, to: 'nginx', toLabel: 'Nginx Web Server' })
+        return
+      }
+      if ((service === 'apache2' || service === 'httpd') && nginxSvc?.active) {
+        setSwitchConfirm({ from: 'nginx', fromLabel: 'Nginx Web Server', to: service, toLabel: apacheSvc?.label || 'Apache Web Server' })
+        return
+      }
+    }
+    await withBusy(`svc.${service}`, async () => {
+      setSvcMsg('')
+      const res = await apiFetch('/api/v1/services/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service, action }),
+      })
+      const data = await res.json()
+      setSvcMsg(res.ok ? `Service ${service}: ${action} berhasil` : data.error || 'Gagal kontrol service')
+      loadServices()
+    })
+  }
+
+  async function handleConfirmSwitchEngine() {
+    if (!switchConfirm) return
+    const { from, to, toLabel } = switchConfirm
+    setSwitchConfirm(null)
+    await withBusy(`switch.${to}`, async () => {
+      setSvcMsg(`Menghentikan ${from} dan menyalakan ${toLabel}...`)
+      await apiFetch('/api/v1/services/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service: from, action: 'stop' }),
+      })
+      const res = await apiFetch('/api/v1/services/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service: to, action: 'start' }),
+      })
+      const data = await res.json()
+      setSvcMsg(res.ok ? `Berhasil switch ke ${toLabel}` : data.error || `Gagal start ${toLabel}`)
+      loadServices()
+    })
+  }
+
+  async function handleInstallModule(mod) {
+    await withBusy(`mod.${mod}`, async () => {
+      setSvcMsg(`Menginstall ${mod}...`)
+      const res = await apiFetch('/api/v1/modules/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ module: mod }),
+      })
+      const data = await res.json()
+      setSvcMsg(res.ok ? data.message || `Modul ${mod} terpasang` : data.error || `Gagal install ${mod}`)
+      loadServices()
+      loadPhpVersions()
+    })
+  }
+
+  async function handleUpgradeSystem() {
+    await withBusy('sys.upgrade', async () => {
+      setSvcMsg('Memperbarui paket Linux...')
+      const res = await apiFetch('/api/v1/system/upgrade', { method: 'POST' })
+      const data = await res.json()
+      setSvcMsg(res.ok ? data.message || 'Sistem diperbarui' : data.error || 'Gagal update sistem')
+    })
+  }
+
+  async function handleSavePhpConfig(e) {
+    e.preventDefault()
+    await withBusy('php.save', async () => {
+      setPhpMsg('')
+      const res = await apiFetch('/api/v1/php/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          version: phpCfgVer,
+          memory_limit: phpMem,
+          upload_max_filesize: phpUpload,
+          post_max_size: phpPost,
+          max_execution_time: Number(phpExec) || 60,
+          max_input_vars: Number(phpVars) || 3000,
+        }),
+      })
+      const data = await res.json()
+      setPhpMsg(res.ok ? `Konfigurasi PHP ${phpCfgVer} tersimpan & PHP-FPM di-reload` : data.error || 'Gagal simpan config PHP')
+    })
+  }
+
+  // Apps
+  async function handleCreateApp(e) {
+    e.preventDefault()
+    await withBusy('app.create', async () => {
+      setAppMsg('')
+      const res = await apiFetch('/api/v1/apps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          website_id: 1,
+          name: appName,
+          runtime: appRuntime,
+          work_dir: appWorkDir,
+          start_cmd: appStartCmd,
+          port: Number(appPort) || 3000,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setAppMsg(data.error || 'Gagal membuat app')
+      setAppName('')
+      setAppMsg(`App ${data.app.name} (${data.app.systemd_unit}) berhasil dibuat`)
+      loadApps()
+      loadInsights()
+    })
+  }
+
+  async function handleAppControl(name, action) {
+    await withBusy(`app.${name}`, async () => {
+      const res = await apiFetch('/api/v1/apps/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, action }),
+      })
+      const data = await res.json()
+      setAppMsg(res.ok ? `App ${name}: ${action} berhasil` : data.error || 'Gagal kontrol app')
+    })
+  }
+
+  // DB
+  async function handleCreateDB(e) {
+    e.preventDefault()
+    await withBusy('db.create', async () => {
+      setDbMsg('')
+      const res = await apiFetch('/api/v1/databases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: dbEngine, db_name: dbName, db_user: dbUser, db_pass: dbPass }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setDbMsg(data.error || 'Gagal membuat database')
+      setDbName('')
+      setDbUser('')
+      setDbPass('')
+      setDbMsg(`Database ${data.database.db_name} (${data.database.engine}) dibuat`)
+      loadDatabases()
+      loadInsights()
+    })
+  }
+
+  async function handleToggleDbRemote(db, enable) {
+    await withBusy(`db.remote.${db.db_name}`, async () => {
+      const res = await apiFetch('/api/v1/databases/remote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: db.engine,
+          db_name: db.db_name,
+          db_user: db.db_user,
+          db_pass: dbPass,
+          allowed_host: dbRemoteHost || '%',
+          enable,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setDbMsg(data.error || 'Gagal ubah remote access')
+      setDbMsg(enable ? `Remote dibuka (${dbRemoteHost || '%'}) untuk ${db.db_name}` : `Remote ditutup untuk ${db.db_name}`)
+      loadDatabases()
+    })
+  }
+
+  // File Manager
+  function joinRel(name) {
+    return filePath ? `${filePath}/${name}` : name
+  }
+
+  function handleOpenEntry(entry) {
+    const nextPath = joinRel(entry.name)
+    if (entry.is_dir) {
+      loadFiles(nextPath)
+      return
+    }
+    apiFetch(`/api/v1/files/read?path=${encodeURIComponent(nextPath)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.error) return setFileMsg(d.error)
+        setEditingFile({ path: nextPath, content: d.content || '' })
+      })
+  }
+
+  function handleUpDir() {
+    if (!filePath) return
+    const parts = filePath.split('/').filter(Boolean)
+    parts.pop()
+    loadFiles(parts.join('/'))
+  }
+
+  function toggleSelectFile(name) {
+    setSelectedFiles((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]))
+  }
+
+  async function handleNewFilePrompt() {
+    const name = window.prompt('Nama file baru (mis. index.php):')
+    if (!name) return
+    await withBusy('file.new', async () => {
+      const res = await apiFetch('/api/v1/files/write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rel_path: joinRel(name), content: '' }),
+      })
+      if (res.ok) {
+        setFileMsg(`File ${name} dibuat`)
+        loadFiles(filePath)
+      }
+    })
+  }
+
+  async function handleNewFolderPrompt() {
+    const name = window.prompt('Nama folder baru:')
+    if (!name) return
+    await withBusy('file.mkdir', async () => {
+      const res = await apiFetch('/api/v1/files/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rel_path: joinRel(name) }),
+      })
+      if (res.ok) {
+        setFileMsg(`Folder ${name} dibuat`)
+        loadFiles(filePath)
+      }
+    })
+  }
+
+  async function handleFileOp(op) {
+    if (selectedFiles.length === 0) return setFileMsg('Pilih minimal 1 file/folder terlebih dahulu.')
+    const targetName = selectedFiles[0]
+    const srcRel = joinRel(targetName)
+
+    if (op === 'delete') {
+      if (!window.confirm(`Hapus ${selectedFiles.length} item terpilih?`)) return
+      await withBusy('file.delete', async () => {
+        for (const name of selectedFiles) {
+          await apiFetch('/api/v1/files/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rel_path: joinRel(name) }),
+          })
+        }
+        setFileMsg('Item terpilih dihapus')
+        loadFiles(filePath)
+      })
+    } else if (op === 'rename' || op === 'move') {
+      const dst = window.prompt(op === 'rename' ? 'Nama baru:' : 'Path tujuan baru (relatif):', srcRel)
+      if (!dst) return
+      await withBusy('file.rename', async () => {
+        const res = await apiFetch('/api/v1/files/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ src_rel: srcRel, dst_rel: op === 'rename' && !dst.includes('/') ? joinRel(dst) : dst }),
+        })
+        const d = await res.json()
+        setFileMsg(res.ok ? 'Berhasil dipindah/ganti nama' : d.error)
+        loadFiles(filePath)
+      })
+    } else if (op === 'copy') {
+      const dst = window.prompt('Nama/path salinan:', `${srcRel}.bak`)
+      if (!dst) return
+      await withBusy('file.copy', async () => {
+        const res = await apiFetch('/api/v1/files/copy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ src_rel: srcRel, dst_rel: dst }),
+        })
+        const d = await res.json()
+        setFileMsg(res.ok ? 'Berhasil disalin' : d.error)
+        loadFiles(filePath)
+      })
+    } else if (op === 'chmod') {
+      const mode = window.prompt('Permission oktal (mis. 0755 atau 0644):', '0755')
+      if (!mode) return
+      await withBusy('file.chmod', async () => {
+        const res = await apiFetch('/api/v1/files/chmod', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rel_path: srcRel, mode }),
+        })
+        const d = await res.json()
+        setFileMsg(res.ok ? `Permission ${targetName} diubah ke ${mode}` : d.error)
+        loadFiles(filePath)
+      })
+    } else if (op === 'compress') {
+      await withBusy('file.zip', async () => {
+        const res = await apiFetch('/api/v1/files/compress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rel_path: srcRel, zip_rel: `${srcRel}.zip` }),
+        })
+        const d = await res.json()
+        setFileMsg(res.ok ? `Dikompres ke ${targetName}.zip` : d.error)
+        loadFiles(filePath)
+      })
+    } else if (op === 'extract') {
+      await withBusy('file.unzip', async () => {
+        const res = await apiFetch('/api/v1/files/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ zip_rel: srcRel, dest_rel: filePath }),
+        })
+        const d = await res.json()
+        setFileMsg(res.ok ? `Diekstrak ke folder ini` : d.error)
+        loadFiles(filePath)
+      })
+    } else if (op === 'edit') {
+      const entry = filesList.find((x) => x.name === targetName)
+      if (entry && !entry.is_dir) handleOpenEntry(entry)
+    }
+  }
+
+  function handleQueueFiles(fileListObj) {
+    const arr = Array.from(fileListObj || []).map((f) => ({ file: f, status: 'pending' }))
+    setUploadQueue((prev) => [...prev, ...arr])
+  }
+
+  async function handleUploadAllQueue() {
+    await withBusy('file.upload', async () => {
+      for (let i = 0; i < uploadQueue.length; i++) {
+        if (uploadQueue[i].status === 'done') continue
+        setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: 'uploading' } : it)))
+        const fd = new FormData()
+        fd.append('file', uploadQueue[i].file)
+        fd.append('dir', filePath)
+        const res = await apiFetch('/api/v1/files/upload', { method: 'POST', body: fd })
+        setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: res.ok ? 'done' : 'error' } : it)))
+      }
+      loadFiles(filePath)
+    })
+  }
+
+  async function handleSaveEditingFile() {
+    if (!editingFile) return
+    await withBusy('file.save', async () => {
+      const res = await apiFetch('/api/v1/files/write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rel_path: editingFile.path, content: editingFile.content }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setFileMsg(data.error || 'Gagal simpan file')
+      setFileMsg(`File ${editingFile.path} tersimpan`)
+      setEditingFile(null)
+      loadFiles(filePath)
+    })
+  }
+
+  async function handleCreateFTP(e) {
+    e.preventDefault()
+    await withBusy('ftp.create', async () => {
+      setFtpMsg('')
+      const res = await apiFetch('/api/v1/ftp/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ftp_user: ftpUser, sub_dir: ftpSubDir, password: ftpPass }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setFtpMsg(data.error || 'Gagal membuat akun FTP')
+      setFtpUser('')
+      setFtpPass('')
+      setFtpMsg(`Akun FTP dibuat (chroot: ${data.home_dir})`)
+    })
+  }
+
+  // Firewall
+  async function handleAllowPort(e) {
+    e.preventDefault()
+    await withBusy('fw.allow', async () => {
+      setFwMsg('')
+      const res = await apiFetch('/api/v1/firewall/port', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, port_range: fwPort, proto: fwProto }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `Port/Range ${fwPort}/${fwProto} dibuka (${fwBackend})` : data.error || 'Gagal buka port')
+      loadFirewallRules()
+    })
+  }
+
+  async function handleDenyPort() {
+    await withBusy('fw.deny', async () => {
+      const res = await apiFetch('/api/v1/firewall/deny-port', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, port_range: fwPort, proto: fwProto }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `Port/Range ${fwPort}/${fwProto} ditutup (${fwBackend})` : data.error || 'Gagal tutup port')
+      loadFirewallRules()
+    })
+  }
+
+  async function handleWhitelistIP() {
+    await withBusy('fw.wl', async () => {
+      const res = await apiFetch('/api/v1/firewall/whitelist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, ip: fwIP }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `IP/Range ${fwIP} di-whitelist` : data.error || 'Gagal whitelist IP')
+      loadFirewallRules()
+    })
+  }
+
+  async function handleBlockIP(e) {
+    e.preventDefault()
+    await withBusy('fw.block', async () => {
+      const res = await apiFetch('/api/v1/firewall/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, ip: fwIP }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `IP/Range ${fwIP} diblokir` : data.error || 'Gagal blokir IP')
+      loadFirewallRules()
+    })
+  }
+
+  async function handleApplyFirewallDefaults(profile = 'standard') {
+    setShowFwProfileModal(false)
+    await withBusy('fw.defaults', async () => {
+      const res = await apiFetch('/api/v1/firewall/defaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, profile, admin_ip: fwAdminIP }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `Profil Firewall "${profile.toUpperCase()}" berhasil diterapkan!` : data.error || 'Gagal')
+      loadFirewallRules()
+    })
+  }
+
+  async function handleDeleteFwRule(id) {
+    await withBusy(`fw.del.${id}`, async () => {
+      await apiFetch('/api/v1/firewall/rules', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      loadFirewallRules()
+    })
+  }
+
+  // DNS & SMTP
+  async function handleCreateZone(e) {
+    e.preventDefault()
+    await withBusy('dns.zone', async () => {
+      const res = await apiFetch('/api/v1/dns/zones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: dnsDomain, nameserver: dnsNs }),
+      })
+      const data = await res.json()
+      setDnsMsg(res.ok ? `Zone ${dnsDomain} dibuat` : data.error || 'Gagal buat zone')
+    })
+  }
+
+  async function handleAddRecord(e) {
+    e.preventDefault()
+    await withBusy('dns.rec', async () => {
+      const res = await apiFetch('/api/v1/dns/records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: dnsDomain, name: recName, type: recType, ttl: 3600, content: recContent }),
+      })
+      const data = await res.json()
+      setDnsMsg(res.ok ? `Record ${recType} ditambahkan ke ${dnsDomain}` : data.error || 'Gagal tambah record')
+    })
+  }
+
+  async function handleSaveSmtp(e) {
+    e.preventDefault()
+    await withBusy('smtp.save', async () => {
+      const res = await apiFetch('/api/v1/notify/smtp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: smtpHost, port: Number(smtpPort) || 587, username: smtpUser, password: smtpPass, from: smtpFrom }),
+      })
+      const data = await res.json()
+      setSmtpMsg(res.ok ? 'Konfigurasi SMTP tersimpan' : data.error || 'Gagal simpan SMTP')
+    })
+  }
+
+  async function handleTestSmtp(e) {
+    e.preventDefault()
+    await withBusy('smtp.test', async () => {
+      const res = await apiFetch('/api/v1/notify/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: smtpTestTo }),
+      })
+      const data = await res.json()
+      setSmtpMsg(res.ok ? `Email test terkirim ke ${smtpTestTo}` : data.error || 'Gagal kirim test')
+    })
+  }
+
+  function toggleWizardPkg(id) {
+    setWizardSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  async function runWizardInstall() {
+    if (wizardSelected.length === 0 || wizardRunning) return
+    setWizardRunning(true)
+    setWizardLogs([])
+    for (const mod of wizardSelected) {
+      setWizardLogs((prev) => [...prev, `⏳ Menginstall ${mod}...`])
+      const res = await apiFetch('/api/v1/modules/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ module: mod }),
+      })
+      const data = await res.json()
+      setWizardLogs((prev) => [...prev, res.ok ? `✅ ${mod}: ${data.message || 'berhasil'}` : `❌ ${mod}: ${data.error || 'gagal'}`])
+    }
+    setWizardRunning(false)
+    loadServices()
+    loadPhpVersions()
+  }
+
+  function formatUptime(sec) {
+    if (!sec) return '0m'
+    const d = Math.floor(sec / 86400)
+    const h = Math.floor((sec % 86400) / 3600)
+    const m = Math.floor((sec % 3600) / 60)
+    return `${d}D, ${h}H, ${m}M`
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#f2f7f4] via-[#f7fafc] to-[#eef4f8] text-slate-600 text-sm">
+        <Loader2 className="w-5 h-5 animate-spin mr-2 text-emerald-600" /> Memuat Web Panel...
+      </div>
+    )
+  }
+
+  if (needsSetup || !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#eef6f1] via-[#f8fafc] to-[#eaf2f8] p-4">
+        <form onSubmit={needsSetup ? handleSetup : handleLogin} className="glass-panel w-full max-w-sm rounded-3xl p-7 space-y-4">
+          <div className="flex items-center gap-3">
+            <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
+            <div>
+              <h1 className="text-lg font-semibold text-slate-800">{needsSetup ? 'Setup Awal SuperAdmin' : 'Masuk ke NusaPanel'}</h1>
+              <p className="text-xs text-slate-500">{needsSetup ? 'Buat akun administrator utama.' : 'Multi-Engine Control Plane'}</p>
+            </div>
+          </div>
+          {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
+          <div className="space-y-3">
+            <input type="text" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
+            {needsSetup && <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />}
+            <input type="password" placeholder="Password (min 8 karakter)" value={password} onChange={(e) => setPassword(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
+          </div>
+          <button type="submit" className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-2.5 shadow-sm transition">
+            {needsSetup ? 'Simpan & Lanjutkan' : 'Masuk'}
+          </button>
+        </form>
+      </div>
+    )
+  }
+
+  const fwSvc = servicesList.find((s) => s.id === 'firewalld')
+
+  return (
+    <div className="relative flex min-h-screen bg-gradient-to-br from-[#f2f7f4] via-[#f8fafc] to-[#eaf2f8] text-slate-800 overflow-x-hidden">
+      {/* Subtle Apple-style ambient blobs */}
+      <div className="pointer-events-none fixed -top-24 -left-24 h-96 w-96 rounded-full bg-emerald-200/30 blur-3xl" />
+      <div className="pointer-events-none fixed top-1/3 -right-24 h-96 w-96 rounded-full bg-sky-200/30 blur-3xl" />
+
+      {/* Glass Sidebar */}
+      <aside className="glass-sidebar relative z-10 w-64 p-4 flex flex-col shrink-0">
+        <div className="flex items-center gap-2.5 px-2 py-2.5 mb-3">
+          <img src="/logo.svg" alt="NusaPanel" className="h-9 w-9 rounded-xl shadow-sm" />
+          <div>
+            <div className="text-sm font-bold tracking-tight text-slate-900">NusaPanel</div>
+            <div className="text-[11px] text-slate-500">Server Control Plane</div>
+          </div>
+        </div>
+
+        {/* Search menu */}
+        <div className="relative mb-3">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={menuQuery}
+            onChange={(e) => setMenuQuery(e.target.value)}
+            placeholder="Search menu..."
+            className="glass-input w-full rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+          />
+        </div>
+
+        {/* Server Info Widget */}
+        <div className="glass-panel rounded-xl p-2.5 mb-4 flex items-center gap-2.5">
+          <div className="h-8 w-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+            <Server className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-slate-800 truncate">{sysInfo ? `${sysInfo.os} ${sysInfo.os_version}` : 'Connecting...'}</div>
+            <div className="text-[10px] text-slate-500">Uptime: {formatUptime(sysInfo?.uptime_sec)}</div>
+          </div>
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav className="space-y-4 flex-1 overflow-y-auto">
+          {navGroups.map((group) => {
+            const filtered = group.items.filter((i) => i.label.toLowerCase().includes(menuQuery.toLowerCase()))
+            if (filtered.length === 0) return null
+            return (
+              <div key={group.title}>
+                <div className="px-2.5 mb-1 text-[10px] font-semibold tracking-wider text-slate-400">{group.title}</div>
+                <div className="space-y-0.5">
+                  {filtered.map((item) => {
+                    const Icon = item.icon
+                    const isActive = active === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => setActive(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
+                          isActive
+                            ? 'bg-emerald-500/15 text-emerald-800 font-semibold shadow-[inset_0_0_0_1px_rgba(16,185,129,0.25)]'
+                            : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </nav>
+
+        <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-1.5">
+          <div className="text-[11px] text-slate-600 px-2 flex items-center justify-between">
+            <span className="font-medium">{user.username} ({user.role})</span>
+            <button onClick={handleLogout} className="text-slate-400 hover:text-rose-600" title="Keluar">
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
+            <Lock className="w-3 h-3" />
+            <span>PrivSep Socket Active</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="relative z-10 flex-1 p-6 max-w-6xl">
+        {/* Top Bar */}
+        <header className="glass-panel rounded-2xl px-5 py-3.5 mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">SERVER CONTROL PANEL</div>
+            <h1 className="text-lg font-bold text-slate-900">{allNavItems.find((n) => n.id === active)?.label}</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            {busyKey && (
+              <div className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200 font-medium">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Memproses...</span>
+              </div>
+            )}
+            <button
+              onClick={() => setShowWizard(true)}
+              className="text-xs px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-sm transition"
+            >
+              {wizardRunning ? '⏳ Menginstall... (Lihat Log)' : '✨ Setup Server Otomatis'}
+            </button>
+            <button onClick={handleLogout} className="text-xs px-3 py-1.5 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-slate-700 font-medium">
+              Logout
+            </button>
+          </div>
+        </header>
+
+        {/* DASHBOARD OVERVIEW */}
+        {active === 'overview' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900">Welcome back, {user.username}</h2>
+              <p className="text-xs text-slate-500 mt-0.5">AlmaLinux 9+ & Ubuntu 22.04+ • Multi-Engine (Nginx / Apache) • PHP 8.2+ • Node.js • Go/Rust</p>
+            </div>
+
+            {/* Quick Actions Row */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+              {[
+                { id: 'websites', title: 'Create Website', sub: 'Nginx / Apache', icon: Globe },
+                { id: 'apps', title: 'App Runtimes', sub: 'Node / Go / Rust', icon: Terminal },
+                { id: 'databases', title: 'Multi-DB', sub: 'MariaDB / PG / SQLite', icon: Database },
+                { id: 'files', title: 'File Manager', sub: 'Upload & Edit', icon: FolderOpen },
+                { id: 'services', title: 'Services & PHP', sub: 'Config & Update', icon: Settings },
+              ].map((q) => {
+                const Icon = q.icon
+                return (
+                  <button key={q.id} onClick={() => setActive(q.id)} className="glass-panel rounded-2xl p-3.5 flex items-center gap-3 text-left hover:scale-[1.01] transition">
+                    <div className="h-9 w-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 truncate">{q.title}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{q.sub}</div>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Telemetry Overview */}
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="text-xs font-bold tracking-wider text-slate-500">OVERVIEW</div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="rounded-xl bg-white/70 border border-slate-200/70 p-4">
+                  <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
+                    <span className="font-semibold flex items-center gap-1.5"><Cpu className="w-3.5 h-3.5 text-emerald-600" /> CPU CORES</span>
+                    <span className="text-base font-bold text-emerald-600">{sysInfo?.cpu_cores || 1} Cores</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-200 overflow-hidden"><div className="h-full bg-emerald-500 w-1/3 rounded-full" /></div>
+                  <div className="text-[11px] text-slate-500 mt-2">Arch: {sysInfo?.arch || 'amd64'} • Host: {sysInfo?.hostname || '-'}</div>
+                </div>
+
+                <div className="rounded-xl bg-white/70 border border-slate-200/70 p-4">
+                  <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
+                    <span className="font-semibold">MEMORY USAGE</span>
+                    <span className="text-base font-bold text-emerald-600">({Math.round(sysInfo?.mem_percent || 0)}%)</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                    <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(100, Math.round(sysInfo?.mem_percent || 0))}%` }} />
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-2">{sysInfo?.mem_used_mb || 0} MB used of {sysInfo?.mem_total_mb || 0} MB</div>
+                </div>
+
+                <div className="rounded-xl bg-white/70 border border-slate-200/70 p-4">
+                  <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
+                    <span className="font-semibold flex items-center gap-1.5"><HardDrive className="w-3.5 h-3.5 text-emerald-600" /> DISK USAGE</span>
+                    <span className="text-base font-bold text-emerald-600">({Math.round(sysInfo?.disk_percent || 0)}%)</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                    <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(100, Math.round(sysInfo?.disk_percent || 0))}%` }} />
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-2">{sysInfo?.disk_free_gb || 0} GB remaining out of {sysInfo?.disk_total_gb || 0} GB</div>
+                </div>
+              </div>
+              {agentError && <div className="text-xs text-amber-600">{agentError}</div>}
+            </div>
+
+            {/* Insights */}
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="text-xs font-bold tracking-wider text-slate-500">INSIGHTS</div>
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                {[
+                  { label: 'Users', val: insights.users, icon: Users },
+                  { label: 'Websites', val: insights.websites, icon: Globe },
+                  { label: 'Databases', val: insights.databases, icon: Database },
+                  { label: 'App Runtimes', val: insights.apps, icon: Terminal },
+                  { label: 'Firewall Rules', val: insights.firewall_rules, icon: Shield },
+                ].map((c) => {
+                  const Icon = c.icon
+                  return (
+                    <div key={c.label} className="rounded-xl bg-white/75 border border-slate-200/70 p-4">
+                      <div className="h-8 w-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center mb-3"><Icon className="w-4 h-4" /></div>
+                      <div className="text-2xl font-bold text-slate-900">{c.val}</div>
+                      <div className="text-xs text-slate-500">{c.label}</div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* WEBSITES LIST & MANAGE */}
+        {active === 'websites' && !managedSite && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">List Websites</h2>
+                <p className="text-xs text-slate-500">Kelola, pantau SSL, edit file, atau ubah versi PHP setiap website.</p>
+              </div>
+              <button onClick={() => setShowCreateSite(!showCreateSite)} className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2 shadow-sm">
+                {showCreateSite ? 'Tutup Form' : '+ Create Website'}
+              </button>
+            </div>
+
+            {siteMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteMsg}</div>}
+
+            {showCreateSite && (
+              <form onSubmit={handleCreateWebsite} className="glass-panel rounded-2xl p-5 space-y-4">
+                <h3 className="text-sm font-bold text-slate-800">Tambah Website Baru (Multi-Engine)</h3>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <input type="text" placeholder="Domain (mis. niagapulse.id)" value={siteDomain} onChange={(e) => setSiteDomain(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                  <select value={siteEngine} onChange={(e) => setSiteEngine(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                    <option value="nginx">Engine: Nginx</option>
+                    <option value="apache">Engine: Apache</option>
+                  </select>
+                  <select value={siteRuntime} onChange={(e) => setSiteRuntime(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                    <option value="php">Runtime: PHP 8.2+</option>
+                    <option value="nodejs">Runtime: Node.js (Proxy)</option>
+                    <option value="static">Runtime: Static HTML</option>
+                  </select>
+                  {siteRuntime === 'php' ? (
+                    <select value={siteRuntimeVer} onChange={(e) => setSiteRuntimeVer(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                      <option value="8.2">PHP 8.2</option>
+                      <option value="8.3">PHP 8.3</option>
+                      <option value="8.4">PHP 8.4</option>
+                    </select>
+                  ) : siteRuntime === 'nodejs' ? (
+                    <input type="number" placeholder="Port App (3000)" value={siteProxyPort} onChange={(e) => setSiteProxyPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                  ) : <div />}
+                </div>
+                <button type="submit" disabled={busyKey === 'website.create'} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-xs px-4 py-2 shadow-sm">
+                  {busyKey === 'website.create' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {busyKey === 'website.create' ? 'Memproses...' : 'Buat Website'}
+                </button>
+              </form>
+            )}
+
+            <div className="glass-panel rounded-2xl p-4 space-y-3">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input type="text" placeholder="Search domain..." value={siteSearch} onChange={(e) => setSiteSearch(e.target.value)} className="glass-input w-full rounded-xl pl-8 pr-3 py-2 text-xs" />
+              </div>
+
+              {websites.filter((w) => w.domain.toLowerCase().includes(siteSearch.toLowerCase())).length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">Belum ada website terdaftar.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {websites
+                    .filter((w) => w.domain.toLowerCase().includes(siteSearch.toLowerCase()))
+                    .map((w) => (
+                      <div key={w.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/85 border border-slate-200/80 px-4 py-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-bold text-slate-900 text-sm">{w.domain}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${w.ssl_enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                            {w.ssl_enabled ? `🔒 ${w.ssl_provider === 'custom' ? 'CUSTOM SSL' : 'SECURE'}` : '⚠ NO SSL'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-medium">{w.web_engine}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">{w.runtime_type} {w.runtime_version}</span>
+                          {w.status === 'suspended' && <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">SUSPENDED</span>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button onClick={() => { setManagedSite(w); setSiteTab('overview'); setSslMsg('') }} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-white font-semibold">Manage</button>
+                          <button onClick={() => { setActive('files'); loadFiles(`${w.domain}/public_html`) }} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50">Filemanager</button>
+                          <button onClick={() => handleToggleSiteStatus(w)} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50">{w.status === 'active' ? 'Suspend' : 'Activate'}</button>
+                          <button onClick={() => handleDeleteWebsite(w.domain, w.web_engine)} className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100">Delete</button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* WEBSITE MANAGE VIEW */}
+        {active === 'websites' && managedSite && (
+          <div className="space-y-5">
+            <button onClick={() => setManagedSite(null)} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900">
+              <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke List Websites
+            </button>
+
+            <div className="rounded-2xl bg-emerald-100/70 border border-emerald-200 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">{managedSite.domain}</h2>
+                <div className="text-xs text-slate-600 mt-1 flex items-center gap-2">
+                  <span className="text-emerald-700 font-semibold">● {managedSite.status}</span>
+                  <span>• {managedSite.web_engine}</span>
+                  <span>• {managedSite.runtime_type} {managedSite.runtime_version}</span>
+                  <span>• {managedSite.ssl_enabled ? '🔒 SSL Active' : 'No SSL'}</span>
+                </div>
+              </div>
+              <a href={`http://${managedSite.domain}`} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-700 text-white font-semibold text-xs px-4 py-2">
+                Visit Site ↗
+              </a>
+            </div>
+
+            <div className="flex flex-wrap gap-2 glass-panel rounded-2xl p-2">
+              {[
+                { id: 'overview', label: 'Overview' },
+                { id: 'ssl', label: 'SSL & Auto-Renew' },
+                { id: 'config', label: 'Config & Change PHP' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setSiteTab(t.id)}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${siteTab === t.id ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-white/70'}`}
+                >
+                  {t.label}
+                </button>
+              ))}
+              <button onClick={() => { setActive('files'); loadFiles(`${managedSite.domain}/public_html`) }} className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-white/70">
+                File Manager ↗
+              </button>
+              <button
+                onClick={() => { setSiteTab('apps'); setSiteAppMsg('') }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${siteTab === 'apps' ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-white/70'}`}
+              >
+                Apps (Auto-Install)
+              </button>
+            </div>
+
+            {siteTab === 'overview' && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button onClick={() => setSiteTab('config')} className="glass-panel rounded-2xl p-4 text-left hover:scale-[1.01] transition">
+                  <div className="font-bold text-sm text-slate-800">Change PHP / Config</div>
+                  <div className="text-xs text-slate-500 mt-1">Ubah versi PHP (8.2 / 8.3 / 8.4)</div>
+                </button>
+                <button onClick={() => { setActive('files'); loadFiles(`${managedSite.domain}/public_html`) }} className="glass-panel rounded-2xl p-4 text-left hover:scale-[1.01] transition">
+                  <div className="font-bold text-sm text-slate-800">File Manager</div>
+                  <div className="text-xs text-slate-500 mt-1">Browse, upload & edit files</div>
+                </button>
+                <button onClick={() => setSiteTab('ssl')} className="glass-panel rounded-2xl p-4 text-left hover:scale-[1.01] transition">
+                  <div className="font-bold text-sm text-slate-800">SSL Certificates</div>
+                  <div className="text-xs text-slate-500 mt-1">Let's Encrypt Free & Custom Paid SSL</div>
+                </button>
+              </div>
+            )}
+
+            {siteTab === 'config' && (
+              <div className="glass-panel rounded-2xl p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-800">Change PHP Version — {managedSite.domain}</h3>
+                {siteMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteMsg}</div>}
+                <div className="flex gap-2">
+                  {['8.2', '8.3', '8.4'].map((v) => (
+                    <button key={v} onClick={() => handleChangeSitePHP(managedSite.domain, managedSite.web_engine, v)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs">
+                      Set PHP {v}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {siteTab === 'ssl' && (
+              <div className="space-y-5">
+                {sslMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{sslMsg}</div>}
+                <form onSubmit={(e) => handleIssueLetsEncrypt(e, managedSite.domain, managedSite.doc_root)} className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Free SSL — Let's Encrypt + Auto Renewal</h3>
+                  <input type="email" placeholder={`Email admin (default: ${user.email})`} value={sslEmail} onChange={(e) => setSslEmail(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input type="checkbox" checked={sslAutoRenew} onChange={(e) => setSslAutoRenew(e.target.checked)} />
+                    <span>Aktifkan Auto-Renewal (Cron harian Certbot)</span>
+                  </label>
+                  <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Issue Free SSL</button>
+                </form>
+
+                <form onSubmit={(e) => handleUploadCustomSSL(e, managedSite.domain)} className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Upload Sertifikat SSL Berbayar / Custom</h3>
+                  <textarea rows={4} placeholder="Paste Certificate (.crt / .pem) — -----BEGIN CERTIFICATE-----" value={sslCertPEM} onChange={(e) => setSslCertPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <textarea rows={4} placeholder="Paste Private Key (.key) — -----BEGIN PRIVATE KEY-----" value={sslKeyPEM} onChange={(e) => setSslKeyPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <textarea rows={3} placeholder="CA Bundle / Intermediate (Opsional)" value={sslCABundle} onChange={(e) => setSslCABundle(e.target.value)} className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Simpan & Pasang Custom SSL</button>
+                </form>
+              </div>
+            )}
+
+            {siteTab === 'apps' && (
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-800">Quick App Auto-Installer (Official Upstream Repo)</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Langsung mengunduh dari sumber resmi ke <code>{managedSite.doc_root}</code>
+                  </p>
+                </div>
+                {siteAppMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteAppMsg}</div>}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div className="rounded-2xl bg-white/85 border border-slate-200 p-4 flex flex-col justify-between space-y-3">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm text-slate-900">WordPress</span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">wordpress.org</span>
+                      </div>
+                      <p className="text-slate-500 mt-1">CMS paling populer. Diunduh langsung dari <code>wordpress.org/latest.tar.gz</code>.</p>
+                    </div>
+                    <button onClick={() => handleInstallSiteApp('wordpress', managedSite.doc_root)} disabled={busyKey === 'site.app.wordpress'} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2">
+                      {busyKey === 'site.app.wordpress' ? 'Menginstall...' : 'Install Now'}
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-white/85 border border-slate-200 p-4 flex flex-col justify-between space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm text-slate-900">Laravel</span>
+                        <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">github.com/laravel</span>
+                      </div>
+                      <p className="text-slate-500">Framework PHP modern dari repo resmi <code>laravel/laravel</code>.</p>
+                      <select value={laravelVer} onChange={(e) => setLaravelVer(e.target.value)} className="glass-input w-full rounded-xl px-3 py-1.5 text-xs text-slate-800">
+                        <option value="13.x">Laravel 13.x (Terbaru — Direkomendasikan)</option>
+                        <option value="12.x">Laravel 12.x (Didukung — Direkomendasikan)</option>
+                        <option value="11.x">Laravel 11.x (Tidak Direkomendasikan)</option>
+                      </select>
+                      {laravelVer === '11.x' ? (
+                        <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800">
+                          ⚠️ <strong>Tidak direkomendasikan:</strong> Pastikan segera meng-upgrade ke versi <strong>12.x</strong> atau <strong>13.x</strong> yang lebih baru.
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-800">
+                          ✅ <strong>Direkomendasikan:</strong> Versi resmi yang masih didukung penuh dengan pembaruan keamanan aktif.
+                        </div>
+                      )}
+                    </div>
+                    <button onClick={() => handleInstallSiteApp('laravel', managedSite.doc_root)} disabled={busyKey === 'site.app.laravel'} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2">
+                      {busyKey === 'site.app.laravel' ? 'Menginstall...' : `Install Laravel ${laravelVer}`}
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-white/85 border border-slate-200 p-4 flex flex-col justify-between space-y-3">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm text-slate-900">Adminer (DB GUI)</span>
+                        <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-semibold">adminer.org</span>
+                      </div>
+                      <p className="text-slate-500 mt-1">Import/Export SQL ringan (MariaDB, PostgreSQL, SQLite) ke <code>/adminer.php</code>.</p>
+                    </div>
+                    <button onClick={() => handleInstallSiteApp('adminer', managedSite.doc_root)} disabled={busyKey === 'site.app.adminer'} className="rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold py-2">
+                      {busyKey === 'site.app.adminer' ? 'Menginstall...' : 'Install Now'}
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-white/85 border border-slate-200 p-4 flex flex-col justify-between space-y-3">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm text-slate-900">Git Repository Deploy</span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">Git Clone</span>
+                      </div>
+                      <input type="url" placeholder="https://github.com/user/repo.git" value={siteGitURL} onChange={(e) => setSiteGitURL(e.target.value)} className="glass-input w-full rounded-xl px-3 py-1.5 mt-2 text-xs" />
+                    </div>
+                    <button onClick={() => handleInstallSiteApp('git', managedSite.doc_root)} disabled={busyKey === 'site.app.git' || !siteGitURL} className="rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-semibold py-2">
+                      {busyKey === 'site.app.git' ? 'Cloning...' : 'Clone Repo'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* GLOBAL SSL CERTIFICATES MENU */}
+        {active === 'ssl' && (
+          <div className="space-y-5">
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800">SSL Certificate Management</h2>
+              <select value={sslTargetDomain} onChange={(e) => setSslTargetDomain(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs">
+                <option value="">-- Pilih Website --</option>
+                {websites.map((w) => <option key={w.id} value={w.domain}>{w.domain}</option>)}
+              </select>
+            </div>
+            {sslTargetDomain && (
+              <div className="space-y-5">
+                {sslMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{sslMsg}</div>}
+                <form onSubmit={(e) => handleIssueLetsEncrypt(e, sslTargetDomain, websites.find((x) => x.domain === sslTargetDomain)?.doc_root || '')} className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Free SSL — Let's Encrypt + Auto Renewal</h3>
+                  <input type="email" placeholder={`Email admin (default: ${user.email})`} value={sslEmail} onChange={(e) => setSslEmail(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input type="checkbox" checked={sslAutoRenew} onChange={(e) => setSslAutoRenew(e.target.checked)} />
+                    <span>Aktifkan Auto-Renewal (Cron harian Certbot)</span>
+                  </label>
+                  <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Issue Free SSL</button>
+                </form>
+
+                <form onSubmit={(e) => handleUploadCustomSSL(e, sslTargetDomain)} className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Upload Sertifikat SSL Berbayar / Custom</h3>
+                  <textarea rows={4} placeholder="Paste Certificate (.crt / .pem)" value={sslCertPEM} onChange={(e) => setSslCertPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <textarea rows={4} placeholder="Paste Private Key (.key)" value={sslKeyPEM} onChange={(e) => setSslKeyPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <textarea rows={3} placeholder="CA Bundle (Opsional)" value={sslCABundle} onChange={(e) => setSslCABundle(e.target.value)} className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
+                  <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Simpan & Pasang Custom SSL</button>
+                </form>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SERVICES & PHP */}
+        {active === 'services' && (
+          <div className="space-y-6">
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-800">Kontrol & Installer Layanan Sistem</h2>
+                <div className="flex gap-2">
+                  <button onClick={() => handleInstallModule('nodejs')} className="px-3 py-1.5 rounded-xl bg-sky-100 text-sky-700 font-medium text-xs">Install Node.js</button>
+                  <button onClick={() => handleInstallModule('adminer')} className="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-700 font-medium text-xs">Install Adminer</button>
+                  <button onClick={handleUpgradeSystem} className="px-3 py-1.5 rounded-xl bg-violet-100 text-violet-700 font-medium text-xs">Update Paket Linux</button>
+                </div>
+              </div>
+              {svcMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{svcMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {servicesList.map((svc) => (
+                  <div key={svc.id} className="flex items-center justify-between rounded-xl bg-white/80 border border-slate-200/80 px-3.5 py-2.5">
+                    <div>
+                      <div className="text-slate-800 font-semibold">{svc.label}</div>
+                      <div className="text-[11px] text-slate-500">{svc.installed ? (svc.active ? '● Running' : '○ Stopped') : 'Not Installed'}</div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {!svc.installed ? (
+                        <button onClick={() => handleInstallModule(svc.id)} className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold">Install</button>
+                      ) : (
+                        <>
+                          <button onClick={() => handleServiceControl(svc.id, 'start')} className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700 font-medium">Start</button>
+                          <button onClick={() => handleServiceControl(svc.id, 'restart')} className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-700 font-medium">Restart</button>
+                          <button onClick={() => handleServiceControl(svc.id, 'stop')} className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-medium">Stop</button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <form onSubmit={handleSavePhpConfig} className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Konfigurasi PHP Utama (Web GUI)</h2>
+                  <p className="text-[11px] text-slate-500">Versi terdeteksi: {phpVersions.length > 0 ? phpVersions.join(', ') : 'Belum ada PHP 8.2+'}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!phpVersions.includes(phpCfgVer) && (
+                    <button type="button" onClick={() => handleInstallModule('php' + phpCfgVer)} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-semibold text-xs">
+                      Install PHP {phpCfgVer}
+                    </button>
+                  )}
+                  <select value={phpCfgVer} onChange={(e) => { setPhpCfgVer(e.target.value); loadPhpConfig(e.target.value) }} className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800">
+                    <option value="8.2">PHP 8.2</option>
+                    <option value="8.3">PHP 8.3</option>
+                    <option value="8.4">PHP 8.4</option>
+                  </select>
+                </div>
+              </div>
+              {phpMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{phpMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <label className="space-y-1"><span className="text-slate-600 font-medium">memory_limit</span>
+                  <select value={phpMem} onChange={(e) => setPhpMem(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-slate-800">
+                    {['128M', '256M', '512M', '1024M', '2048M'].map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </label>
+                <label className="space-y-1"><span className="text-slate-600 font-medium">upload_max_filesize</span>
+                  <select value={phpUpload} onChange={(e) => setPhpUpload(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-slate-800">
+                    {['16M', '32M', '64M', '128M', '256M', '512M'].map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </label>
+                <label className="space-y-1"><span className="text-slate-600 font-medium">post_max_size</span>
+                  <select value={phpPost} onChange={(e) => setPhpPost(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-slate-800">
+                    {['16M', '32M', '64M', '128M', '256M', '512M'].map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </label>
+                <label className="space-y-1"><span className="text-slate-600 font-medium">max_execution_time (detik)</span>
+                  <input type="number" value={phpExec} onChange={(e) => setPhpExec(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-slate-800" />
+                </label>
+                <label className="space-y-1"><span className="text-slate-600 font-medium">max_input_vars</span>
+                  <input type="number" value={phpVars} onChange={(e) => setPhpVars(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-slate-800" />
+                </label>
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2">Simpan & Reload PHP {phpCfgVer}</button>
+            </form>
+          </div>
+        )}
+
+        {/* APPS */}
+        {active === 'apps' && (
+          <div className="space-y-6">
+            <form onSubmit={handleCreateApp} className="glass-panel rounded-2xl p-5 space-y-4">
+              <h2 className="text-sm font-bold text-slate-800">Deploy App Daemon (Node.js / Go / Rust via systemd)</h2>
+              {appMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{appMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input type="text" placeholder="Nama App (mis. niagapulse-wa)" value={appName} onChange={(e) => setAppName(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <select value={appRuntime} onChange={(e) => setAppRuntime(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                  <option value="nodejs">Node.js (WA Gateway / API)</option>
+                  <option value="go">Go Binary</option>
+                  <option value="rust">Rust Binary</option>
+                </select>
+                <input type="number" placeholder="Port (3000)" value={appPort} onChange={(e) => setAppPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="Working Directory" value={appWorkDir} onChange={(e) => setAppWorkDir(e.target.value)} required className="glass-input md:col-span-2 rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="Start Command" value={appStartCmd} onChange={(e) => setAppStartCmd(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Service App</button>
+            </form>
+            <div className="glass-panel rounded-2xl p-5 space-y-2">
+              <h2 className="text-sm font-bold text-slate-800 mb-2">Daftar App Services</h2>
+              {appsList.length === 0 ? <p className="text-xs text-slate-500">Belum ada app daemon.</p> : appsList.map((a) => (
+                <div key={a.id} className="flex items-center justify-between rounded-xl bg-white/80 border border-slate-200/80 px-4 py-2.5 text-xs">
+                  <div><span className="font-semibold text-slate-800">{a.name}</span><span className="text-slate-500 ml-2">:{a.port} • {a.runtime}</span></div>
+                  <div className="flex gap-2">
+                    <button onClick={() => handleAppControl(a.name, 'start')} className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">Start</button>
+                    <button onClick={() => handleAppControl(a.name, 'restart')} className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-700">Restart</button>
+                    <button onClick={() => handleAppControl(a.name, 'stop')} className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">Stop</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* DATABASES */}
+        {active === 'databases' && (
+          <div className="space-y-6">
+            <form onSubmit={handleCreateDB} className="glass-panel rounded-2xl p-5 space-y-4">
+              <h2 className="text-sm font-bold text-slate-800">Buat Database Baru (Multi-DB)</h2>
+              {dbMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{dbMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <select value={dbEngine} onChange={(e) => setDbEngine(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                  <option value="mariadb">MariaDB (+ Adminer)</option>
+                  <option value="postgresql">PostgreSQL (+ Adminer)</option>
+                  <option value="sqlite">SQLite (File DB + Adminer)</option>
+                </select>
+                <input type="text" placeholder="Nama DB" value={dbName} onChange={(e) => setDbName(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="DB User" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required={dbEngine !== 'sqlite'} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="password" placeholder="DB Password" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required={dbEngine !== 'sqlite'} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Database</button>
+            </form>
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-800">Daftar Database & Akses Remote</h2>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-500">Host Remote:</span>
+                  <input type="text" value={dbRemoteHost} onChange={(e) => setDbRemoteHost(e.target.value)} className="glass-input w-28 rounded-lg px-2 py-1 text-xs" />
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-medium">Adminer Ready (Import & Export SQL)</span>
+                </div>
+              </div>
+              {dbList.length === 0 ? <p className="text-xs text-slate-500">Belum ada database.</p> : dbList.map((d) => (
+                <div key={d.id} className="flex items-center justify-between rounded-xl bg-white/80 border border-slate-200/80 px-4 py-2.5 text-xs">
+                  <div><span className="font-semibold text-slate-800">{d.db_name} ({d.db_user})</span><span className="text-slate-500 ml-2">Host: {d.remote_enabled ? d.remote_host : 'localhost'}</span></div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-700 font-medium">{d.engine}</span>
+                    {d.engine === 'mariadb' && (d.remote_enabled ? (
+                      <button onClick={() => handleToggleDbRemote(d, false)} className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">Tutup Remote</button>
+                    ) : (
+                      <button onClick={() => handleToggleDbRemote(d, true)} className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">Buka Remote</button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* FILE MANAGER & FTP */}
+        {active === 'files' && (
+          <div className="space-y-6">
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              {/* Top Action Toolbar (inspired by CyberPanel light File Manager) */}
+              <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-slate-200/80">
+                <button onClick={() => setShowUploadModal(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-3.5 py-2 shadow-sm">
+                  <Upload className="w-3.5 h-3.5" /> Upload
+                </button>
+                <button onClick={handleNewFilePrompt} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><FilePlus className="w-3.5 h-3.5" /> New File</button>
+                <button onClick={handleNewFolderPrompt} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><FolderPlus className="w-3.5 h-3.5" /> New Folder</button>
+                <button onClick={() => handleFileOp('delete')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-rose-600 hover:bg-rose-50"><Trash2 className="w-3.5 h-3.5" /> Delete</button>
+                <button onClick={() => handleFileOp('copy')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Copy className="w-3.5 h-3.5" /> Copy</button>
+                <button onClick={() => handleFileOp('move')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Move className="w-3.5 h-3.5" /> Move</button>
+                <button onClick={() => handleFileOp('rename')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Edit3 className="w-3.5 h-3.5" /> Rename</button>
+                <button onClick={() => handleFileOp('edit')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Edit3 className="w-3.5 h-3.5" /> Edit</button>
+                <button onClick={() => handleFileOp('compress')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Archive className="w-3.5 h-3.5" /> Compress</button>
+                <button onClick={() => handleFileOp('extract')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><Archive className="w-3.5 h-3.5" /> Extract</button>
+                <button onClick={() => handleFileOp('chmod')} className="inline-flex items-center gap-1 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-white"><KeyRound className="w-3.5 h-3.5" /> Permissions</button>
+              </div>
+
+              {fileMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{fileMsg}</div>}
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                {/* Left Path Card */}
+                <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/70 p-3 space-y-2 h-fit">
+                  <div className="text-[10px] font-bold text-emerald-800 tracking-wider">CURRENT PATH</div>
+                  <div className="glass-input rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-700 break-all">
+                    /home/{user.username}/web/{filePath}
+                  </div>
+                  <div className="flex gap-1.5 pt-1">
+                    <button onClick={() => loadFiles('')} className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-white border border-slate-200 py-1.5 text-[11px] text-slate-700"><Home className="w-3 h-3" /> Home</button>
+                    <button onClick={handleUpDir} disabled={!filePath} className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-white border border-slate-200 py-1.5 text-[11px] text-slate-700 disabled:opacity-40"><ArrowLeft className="w-3 h-3" /> Back</button>
+                    <button onClick={() => loadFiles(filePath)} className="inline-flex items-center justify-center rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700"><RefreshCw className="w-3 h-3" /></button>
+                  </div>
+                </div>
+
+                {/* Right File Table */}
+                <div className="md:col-span-3 overflow-x-auto rounded-xl border border-slate-200/80 bg-white/80">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-emerald-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                      <tr>
+                        <th className="p-2.5 w-8"><input type="checkbox" checked={filesList.length > 0 && selectedFiles.length === filesList.length} onChange={(e) => setSelectedFiles(e.target.checked ? filesList.map((f) => f.name) : [])} /></th>
+                        <th className="p-2.5">FILE NAME</th>
+                        <th className="p-2.5">SIZE</th>
+                        <th className="p-2.5">LAST MODIFIED</th>
+                        <th className="p-2.5">PERMISSIONS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filesList.length === 0 ? (
+                        <tr><td colSpan={5} className="p-4 text-center text-slate-400">Direktori kosong.</td></tr>
+                      ) : filesList.map((f) => (
+                        <tr key={f.name} className="hover:bg-emerald-50/40 transition">
+                          <td className="p-2.5"><input type="checkbox" checked={selectedFiles.includes(f.name)} onChange={() => toggleSelectFile(f.name)} /></td>
+                          <td className="p-2.5">
+                            <button onClick={() => handleOpenEntry(f)} className="font-medium text-slate-800 hover:text-emerald-700 flex items-center gap-2">
+                              <span>{f.is_dir ? '📁' : '📄'}</span>
+                              <span>{f.name}</span>
+                            </button>
+                          </td>
+                          <td className="p-2.5 text-slate-500">{f.size} B</td>
+                          <td className="p-2.5 text-slate-500">{f.mod_time || '-'}</td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-500">{f.perms || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateFTP} className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800">Buat Akun FTP (Pure-FTPd)</h2>
+              {ftpMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{ftpMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input type="text" placeholder="Username FTP" value={ftpUser} onChange={(e) => setFtpUser(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="password" placeholder="Password FTP (min 8)" value={ftpPass} onChange={(e) => setFtpPass(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="Folder Situs (opsional, mis. niagapulse.id)" value={ftpSubDir} onChange={(e) => setFtpSubDir(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Akun FTP</button>
+            </form>
+          </div>
+        )}
+
+        {/* POWERDNS */}
+        {active === 'dns' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3 text-xs text-sky-900">
+              PowerDNS bersifat <strong>Opsional</strong>. Jika domain Anda sudah menggunakan DNS eksternal (seperti <strong>Cloudflare</strong>), lewati bagian ini.
+            </div>
+            {dnsMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{dnsMsg}</div>}
+            <form onSubmit={handleCreateZone} className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800">PowerDNS — Buat Zone</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input type="text" placeholder="Domain Zone" value={dnsDomain} onChange={(e) => setDnsDomain(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="text" placeholder="Nameserver" value={dnsNs} onChange={(e) => setDnsNs(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Zone</button>
+            </form>
+            <form onSubmit={handleAddRecord} className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800">Tambah DNS Record</h2>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input type="text" placeholder="Name (@ / www)" value={recName} onChange={(e) => setRecName(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <select value={recType} onChange={(e) => setRecType(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs">
+                  {['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS'].map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+                <input type="text" placeholder="Content (IP / Target)" value={recContent} onChange={(e) => setRecContent(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Tambah Record</button>
+            </form>
+          </div>
+        )}
+
+        {/* FIREWALL MANAGEMENT */}
+        {active === 'firewall' && (
+          <div className="space-y-6">
+            {/* Firewall Status Card */}
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="font-bold text-sm text-slate-800 flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-emerald-600" /> Firewall Status
+                </div>
+                <span className={`px-3 py-1 rounded-full text-xs font-bold ${fwSvc?.active ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                  ● {fwSvc?.active ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => handleServiceControl('firewalld', 'start')} className="px-4 py-2 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-semibold text-xs">▶ Start</button>
+                <button onClick={() => handleServiceControl('firewalld', 'stop')} className="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 font-semibold text-xs">❚❚ Stop</button>
+                <button onClick={() => handleServiceControl('firewalld', 'restart')} className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs">↻ Reload</button>
+                <button onClick={() => setShowFwProfileModal(true)} disabled={busyKey === 'fw.defaults'} className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs">
+                  {busyKey === 'fw.defaults' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Terapkan Default Keamanan
+                </button>
+              </div>
+            </div>
+
+            {fwMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{fwMsg}</div>}
+
+            {/* Add Rule + Whitelist/Block */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form onSubmit={handleAllowPort} className="glass-panel rounded-2xl p-5 space-y-3">
+                <h2 className="text-sm font-bold text-slate-800">Firewall Rules — Port & Port Range</h2>
+                <div className="grid grid-cols-3 gap-2">
+                  <select value={fwBackend} onChange={(e) => setFwBackend(e.target.value)} className="glass-input rounded-xl px-2.5 py-2 text-xs">
+                    <option value="firewalld">FirewallD</option>
+                    <option value="csf">CSF</option>
+                  </select>
+                  <input type="text" placeholder="80 / 3000-3010" value={fwPort} onChange={(e) => setFwPort(e.target.value)} required className="glass-input rounded-xl px-2.5 py-2 text-xs" />
+                  <select value={fwProto} onChange={(e) => setFwProto(e.target.value)} className="glass-input rounded-xl px-2.5 py-2 text-xs">
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <button type="submit" className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2">+ Add Rule</button>
+                  <button type="button" onClick={handleDenyPort} className="rounded-xl bg-rose-100 text-rose-700 font-semibold text-xs px-4 py-2">Tutup Port</button>
+                </div>
+              </form>
+
+              <form onSubmit={handleBlockIP} className="glass-panel rounded-2xl p-5 space-y-3">
+                <h2 className="text-sm font-bold text-slate-800">Whitelist / Blokir IP & Range (CIDR)</h2>
+                <input type="text" placeholder="IP atau CIDR (mis. 192.168.1.0/24)" value={fwIP} onChange={(e) => setFwIP(e.target.value)} required className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                <div className="flex gap-2">
+                  <button type="button" onClick={handleWhitelistIP} className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Whitelist IP</button>
+                  <button type="submit" className="rounded-xl bg-rose-600 text-white font-semibold text-xs px-4 py-2">Blokir IP</button>
+                </div>
+              </form>
+            </div>
+
+            {/* Firewall Table */}
+            <div className="glass-panel rounded-2xl p-5 overflow-x-auto">
+              <h2 className="text-sm font-bold text-slate-800 mb-3">Firewall Rules Table</h2>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-emerald-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="p-2.5">ID</th>
+                    <th className="p-2.5">TARGET / PORT</th>
+                    <th className="p-2.5">TYPE</th>
+                    <th className="p-2.5">BACKEND</th>
+                    <th className="p-2.5">STATUS</th>
+                    <th className="p-2.5 text-right">ACTION</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {fwRules.length === 0 ? (
+                    <tr><td colSpan={6} className="p-4 text-center text-slate-400">Belum ada rule tercatat.</td></tr>
+                  ) : fwRules.map((r, idx) => (
+                    <tr key={r.id} className="hover:bg-white/60">
+                      <td className="p-2.5 font-semibold text-slate-500">#{idx + 1}</td>
+                      <td className="p-2.5 font-semibold text-slate-800">{r.target}</td>
+                      <td className="p-2.5"><span className="px-2 py-0.5 rounded bg-sky-100 text-sky-700 font-medium">{r.rule_type}</span></td>
+                      <td className="p-2.5 text-slate-600">{r.backend}</td>
+                      <td className="p-2.5"><span className={`px-2 py-0.5 rounded font-semibold ${r.action === 'allow' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>{r.action.toUpperCase()}</span></td>
+                      <td className="p-2.5 text-right">
+                        <button onClick={() => handleDeleteFwRule(r.id)} className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100"><X className="w-3.5 h-3.5" /></button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* SMTP */}
+        {active === 'email' && (
+          <div className="space-y-6">
+            {smtpMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{smtpMsg}</div>}
+            <form onSubmit={handleSaveSmtp} className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800">Konfigurasi Notifikasi SMTP (Ringan, Tanpa Webmail)</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input type="text" placeholder="SMTP Host" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="number" placeholder="Port (587)" value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="text" placeholder="Username" value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="password" placeholder="Password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="email" placeholder="From Email" value={smtpFrom} onChange={(e) => setSmtpFrom(e.target.value)} required className="glass-input md:col-span-2 rounded-xl px-3 py-2 text-xs" />
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Simpan SMTP</button>
+            </form>
+            <form onSubmit={handleTestSmtp} className="glass-panel rounded-2xl p-5 flex gap-3">
+              <input type="email" placeholder="Email tujuan test" value={smtpTestTo} onChange={(e) => setSmtpTestTo(e.target.value)} required className="glass-input flex-1 rounded-xl px-3 py-2 text-xs" />
+              <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Kirim Test</button>
+            </form>
+          </div>
+        )}
+
+        {/* USERS & ACL */}
+        {active === 'users' && (
+          <div className="space-y-6">
+            <form onSubmit={handleCreateUser} className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2"><UserPlus className="w-4 h-4 text-emerald-600" /> Create User & ACL Role</h2>
+              {userMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{userMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <input type="text" placeholder="Username" value={newUserName} onChange={(e) => setNewUserName(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="email" placeholder="Email" value={newUserEmail} onChange={(e) => setNewUserEmail(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <input type="password" placeholder="Password (min 8)" value={newUserPass} onChange={(e) => setNewUserPass(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs" />
+                <select value={newUserRole} onChange={(e) => setNewUserRole(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs">
+                  <option value="user">Role: User</option>
+                  <option value="reseller">Role: Reseller</option>
+                  <option value="superadmin">Role: SuperAdmin</option>
+                </select>
+              </div>
+              <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Tambah User</button>
+            </form>
+
+            <div className="glass-panel rounded-2xl p-5">
+              <h2 className="text-sm font-bold text-slate-800 mb-3">List Users ({usersList.length})</h2>
+              <div className="space-y-2">
+                {usersList.map((u) => (
+                  <div key={u.id} className="flex items-center justify-between rounded-xl bg-white/80 border border-slate-200/80 px-4 py-2.5 text-xs">
+                    <div><span className="font-semibold text-slate-800">{u.username}</span><span className="text-slate-500 ml-2">{u.email}</span></div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">{u.role}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Drag & Drop Multi-File Upload Modal */}
+      {showUploadModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-xl rounded-3xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-bold text-slate-800">Upload File — /home/{user.username}/web/{filePath}</h3>
+              <button onClick={() => setShowUploadModal(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+            <label
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); handleQueueFiles(e.dataTransfer.files) }}
+              className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/60 py-10 cursor-pointer hover:bg-emerald-50 transition"
+            >
+              <div className="text-base font-bold text-slate-800">Drop Files Here</div>
+              <div className="text-xs text-slate-500 mt-1">atau klik untuk memilih banyak file sekaligus</div>
+              <input type="file" multiple onChange={(e) => handleQueueFiles(e.target.files)} className="hidden" />
+            </label>
+            {uploadQueue.length > 0 && (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                {uploadQueue.map((q, i) => (
+                  <div key={i} className="flex justify-between rounded-xl bg-white/80 border border-slate-200 px-3 py-2">
+                    <span className="truncate font-medium">{q.file.name} ({Math.round(q.file.size / 1024)} KB)</span>
+                    <span className="font-semibold text-emerald-700">{q.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setUploadQueue([])} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Remove all</button>
+              <button onClick={handleUploadAllQueue} className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2">Upload all</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* File Editor Modal */}
+      {editingFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-2xl rounded-3xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-800">Edit File: {editingFile.path}</h3>
+              <button onClick={() => setEditingFile(null)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+            <textarea rows={14} value={editingFile.content} onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })} className="glass-input w-full rounded-xl p-3 font-mono text-xs text-slate-800" />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setEditingFile(null)} className="rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs text-slate-600">Batal</button>
+              <button onClick={handleSaveEditingFile} className="rounded-xl bg-emerald-600 text-white font-semibold px-4 py-1.5 text-xs">Simpan</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Firewall Security Profile Modal (Standard vs Powerful) */}
+      {showFwProfileModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 space-y-5">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Pilih Profil Keamanan Firewall</h3>
+                <p className="text-xs text-slate-500 mt-0.5">Bandingkan daftar port & keuntungan sebelum menerapkan ke Linux Firewall.</p>
+              </div>
+              <button onClick={() => setShowFwProfileModal(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              {/* STANDARD */}
+              <div className="rounded-2xl bg-white/85 border border-slate-200 p-4 flex flex-col justify-between space-y-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm text-slate-900">Standard (Hosting Umum)</span>
+                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-semibold">Balanced</span>
+                  </div>
+                  <div className="text-slate-600">
+                    <strong>ALLOW:</strong> <code>22</code> (SSH), <code>80</code> (HTTP), <code>443</code> (HTTPS), <code>8443</code> (Panel), <code>21</code> (FTP)
+                  </div>
+                  <div className="text-slate-600">
+                    <strong>DENY:</strong> <code>3306</code> (MariaDB), <code>5432</code> (PostgreSQL), <code>6379</code> (Redis)
+                  </div>
+                  <div className="rounded-xl bg-sky-50 border border-sky-100 p-2.5 text-[11px] text-sky-900">
+                    <strong>Keuntungan:</strong> Praktis untuk multi-user hosting & developer; mendukung FTP client langsung dan akses panel dari mana saja.
+                  </div>
+                </div>
+                <button onClick={() => handleApplyFirewallDefaults('standard')} className="w-full rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold py-2">
+                  Pilih Standard
+                </button>
+              </div>
+
+              {/* POWERFUL */}
+              <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200 p-4 flex flex-col justify-between space-y-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm text-slate-900">Powerful (Strict Hardened)</span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">Zero-Trust</span>
+                  </div>
+                  <div className="text-slate-700">
+                    <strong>ALLOW:</strong> <code>80</code> (Redirect/ACME), <code>443</code> (HTTPS), <code>22</code> (SSH), <code>8443</code> (Panel)
+                  </div>
+                  <div className="text-slate-700">
+                    <strong>DENY:</strong> <code>21</code> (FTP cleartext), <code>53</code> (DNS), <code>3306</code>, <code>5432</code>, <code>6379</code>, <code>27017</code> (MongoDB), <code>11211</code> (Memcached)
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Opsional: Whitelist IP Admin (mis. 103.xx.xx.xx)"
+                    value={fwAdminIP}
+                    onChange={(e) => setFwAdminIP(e.target.value)}
+                    className="glass-input w-full rounded-xl px-3 py-1.5 text-[11px]"
+                  />
+                  <div className="rounded-xl bg-emerald-100/70 border border-emerald-200 p-2.5 text-[11px] text-emerald-950">
+                    <strong>Keuntungan:</strong> Menutup celah FTP cleartext, mencegah DNS amplification DDoS, dan mengunci seluruh database/cache dari bot pemindai. Ideal untuk produksi/SaaS di belakang Cloudflare.
+                  </div>
+                </div>
+                <button onClick={() => handleApplyFirewallDefaults('powerful')} className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2">
+                  Pilih Powerful (Hardened)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Switch Web Engine Confirmation Modal */}
+      {switchConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-md rounded-3xl p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">Konfirmasi Switch Web Engine</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              <strong>{switchConfirm.fromLabel}</strong> saat ini sedang berjalan di port <code>80/443</code>. Karena Nginx dan Apache tidak dapat memakai port yang sama secara bersamaan, sistem perlu menghentikan <strong>{switchConfirm.fromLabel}</strong> terlebih dahulu untuk menyalakan <strong>{switchConfirm.toLabel}</strong>.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setSwitchConfirm(null)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">
+                Batal
+              </button>
+              <button onClick={handleConfirmSwitchEngine} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-4 py-2 text-xs">
+                Switch ke {switchConfirm.toLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Setup Server Otomatis Modal */}
+      {showWizard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 space-y-5">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">✨ Setup Server Otomatis (1-Klik)</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Pilih paket default atau tambah ekstra service sesuai kebutuhan server Anda.</p>
+              </div>
+              <button onClick={() => setShowWizard(false)} className="text-xs px-3 py-1 rounded-xl border border-slate-200 bg-white text-slate-600">
+                {wizardRunning ? 'Sembunyikan Proses' : 'Tutup'}
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="font-bold text-emerald-700 mb-2">Paket Default Direkomendasikan</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {[
+                    { id: 'nginx', label: 'Nginx Web Server' },
+                    { id: 'php8.3', label: 'PHP 8.3 (FPM Pool)' },
+                    { id: 'mariadb', label: 'MariaDB Database' },
+                    { id: 'adminer', label: 'Adminer (Import/Export SQL)' },
+                    { id: 'firewalld', label: 'FirewallD' },
+                  ].map((item) => (
+                    <label key={item.id} className="flex items-center gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
+                      <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="font-bold text-sky-700 mb-2">Ekstra Service (Opsional)</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {[
+                    { id: 'apache2', label: 'Apache Web Server' },
+                    { id: 'php8.2', label: 'PHP 8.2 (FPM Pool)' },
+                    { id: 'php8.4', label: 'PHP 8.4 (FPM Pool)' },
+                    { id: 'nodejs', label: 'Node.js (WA Gateway / Laravel Vite)' },
+                    { id: 'postgresql', label: 'PostgreSQL Database' },
+                    { id: 'pure-ftpd', label: 'Pure-FTPd Server' },
+                    { id: 'pdns', label: 'PowerDNS (Lewati jika pakai Cloudflare)' },
+                  ].map((item) => (
+                    <label key={item.id} className="flex items-center gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
+                      <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+            {wizardLogs.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-3 max-h-40 overflow-y-auto text-[11px] font-mono space-y-1">
+                {wizardLogs.map((l, i) => <div key={i}>{l}</div>)}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button onClick={() => setShowWizard(false)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">
+                {wizardRunning ? 'Sembunyikan Proses' : 'Nanti Saja'}
+              </button>
+              <button onClick={runWizardInstall} disabled={wizardRunning || wizardSelected.length === 0} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs px-5 py-2">
+                {wizardRunning ? 'Sedang Menginstall...' : `Install ${wizardSelected.length} Paket Terpilih`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

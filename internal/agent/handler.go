@@ -1,0 +1,866 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"webpanel/internal/driver/appdrv"
+	"webpanel/internal/driver/dbdrv"
+	"webpanel/internal/driver/dnsdrv"
+	"webpanel/internal/driver/filedrv"
+	"webpanel/internal/driver/ftpdrv"
+	"webpanel/internal/driver/fwdrv"
+	"webpanel/internal/driver/osdrv"
+	"webpanel/internal/driver/phpdrv"
+	"webpanel/internal/driver/ssldrv"
+	"webpanel/internal/driver/webdrv"
+	"webpanel/internal/ipc"
+)
+
+type Router struct {
+	osInfo  osdrv.Info
+	phpMgr  *phpdrv.Manager
+	appMgr  *appdrv.Manager
+	nginx   *webdrv.NginxDriver
+	apache  *webdrv.ApacheDriver
+	maria   *dbdrv.MariaDBDriver
+	pg      *dbdrv.PostgresDriver
+	sqliteU *dbdrv.SQLiteUserDriver
+	fwd     *fwdrv.FirewallDDriver
+	csf     *fwdrv.CSFDriver
+	pdns    *dnsdrv.PowerDNSDriver
+}
+
+func NewRouter() *Router {
+	info := osdrv.Detect()
+	isDebian := info.ID == "ubuntu"
+
+	nginxConf := "/etc/nginx/conf.d"
+	nginxEnabled := ""
+	apacheConf := "/etc/httpd/conf.d"
+	apacheSvc := "httpd"
+	if isDebian {
+		nginxConf = "/etc/nginx/sites-available"
+		nginxEnabled = "/etc/nginx/sites-enabled"
+		apacheConf = "/etc/apache2/sites-available"
+		apacheSvc = "apache2"
+	}
+
+	return &Router{
+		osInfo:  info,
+		phpMgr:  phpdrv.NewManager(info.ID),
+		appMgr:  appdrv.NewManager(),
+		nginx:   webdrv.NewNginxDriver(nginxConf, nginxEnabled),
+		apache:  webdrv.NewApacheDriver(apacheConf, apacheSvc, isDebian),
+		maria:   dbdrv.NewMariaDBDriver(),
+		pg:      dbdrv.NewPostgresDriver(),
+		sqliteU: dbdrv.NewSQLiteUserDriver(),
+		fwd:     fwdrv.NewFirewallDDriver(),
+		csf:     fwdrv.NewCSFDriver(),
+		pdns:    dnsdrv.NewPowerDNSDriver(),
+	}
+}
+
+func (r *Router) Dispatch(req ipc.Request) ipc.Response {
+	switch req.Method {
+	case "system.info":
+		hostname, _ := os.Hostname()
+		memTotalMB, memUsedMB := readMemInfo()
+		diskTotalGB, diskFreeGB := readDiskInfo("/")
+		uptimeSec := readUptime()
+		var memPct, diskPct float64
+		if memTotalMB > 0 {
+			memPct = float64(memUsedMB) / float64(memTotalMB) * 100
+		}
+		if diskTotalGB > 0 {
+			diskPct = float64(diskTotalGB-diskFreeGB) / float64(diskTotalGB) * 100
+		}
+		res := ipc.SystemInfoResult{
+			OS:          r.osInfo.ID,
+			OSVersion:   r.osInfo.Version,
+			Arch:        runtime.GOARCH,
+			Hostname:    hostname,
+			CPUCores:    runtime.NumCPU(),
+			MemTotalMB:  memTotalMB,
+			MemUsedMB:   memUsedMB,
+			DiskTotalGB: diskTotalGB,
+			DiskFreeGB:  diskFreeGB,
+			UptimeSec:   uptimeSec,
+			MemPercent:  memPct,
+			DiskPercent: diskPct,
+		}
+		b, _ := json.Marshal(res)
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "php.versions":
+		vers := r.phpMgr.InstalledVersions()
+		b, _ := json.Marshal(map[string]any{"versions": vers})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "php.config_get":
+		var p struct {
+			Version string `json:"version"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Version == "" {
+			p.Version = "8.3"
+		}
+		if !phpdrv.IsValidVersion(p.Version) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported php version"}
+		}
+		cfg := r.phpMgr.GetConfig(p.Version)
+		b, _ := json.Marshal(cfg)
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "php.config_set":
+		var cfg phpdrv.PHPConfig
+		if err := json.Unmarshal(req.Params, &cfg); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.phpMgr.SaveConfig(cfg); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		_ = r.phpMgr.Reload(cfg.Version)
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "service.list":
+		type svcInfo struct {
+			ID        string `json:"id"`
+			Label     string `json:"label"`
+			Installed bool   `json:"installed"`
+			Active    bool   `json:"active"`
+		}
+		apacheUnit := "httpd"
+		if r.osInfo.ID == "ubuntu" {
+			apacheUnit = "apache2"
+		}
+		candidates := []struct {
+			id    string
+			label string
+			bin   string
+		}{
+			{"nginx", "Nginx Web Server", "nginx"},
+			{apacheUnit, "Apache Web Server", "apachectl"},
+			{"mariadb", "MariaDB Database", "mariadbd"},
+			{"postgresql", "PostgreSQL Database", "psql"},
+			{"pdns", "PowerDNS Server", "pdnsutil"},
+			{"pure-ftpd", "Pure-FTPd Server", "pure-pw"},
+			{"firewalld", "FirewallD", "firewall-cmd"},
+		}
+		var outList []svcInfo
+		for _, c := range candidates {
+			_, err := exec.LookPath(c.bin)
+			installed := err == nil
+			active := false
+			if installed {
+				st, _ := exec.Command("systemctl", "is-active", c.id).Output()
+				active = strings.TrimSpace(string(st)) == "active"
+			}
+			outList = append(outList, svcInfo{
+				ID:        c.id,
+				Label:     c.label,
+				Installed: installed,
+				Active:    active,
+			})
+		}
+		b, _ := json.Marshal(map[string]any{"services": outList})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "service.control":
+		var p struct {
+			Service string `json:"service"`
+			Action  string `json:"action"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		switch p.Service {
+		case "nginx", "apache2", "httpd", "mariadb", "postgresql", "pdns", "pure-ftpd", "firewalld":
+		default:
+			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported service"}
+		}
+		switch p.Action {
+		case "start", "stop", "restart", "reload":
+		default:
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid action"}
+		}
+		if out, err := exec.Command("systemctl", p.Action, p.Service).CombinedOutput(); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("systemctl %s %s: %s", p.Action, p.Service, string(out))}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "module.install":
+		var p struct {
+			Module string `json:"module"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		msg, err := osdrv.InstallModule(r.osInfo.ID, p.Module)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("%v: %s", err, msg)}
+		}
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "system.upgrade":
+		msg, err := osdrv.UpgradeSystem(r.osInfo.ID)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("%v: %s", err, msg)}
+		}
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "vhost.create":
+		var p ipc.CreateVhostParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+
+		docRoot := filepath.Join("/home", p.User, "web", p.Domain, "public_html")
+		if err := os.MkdirAll(docRoot, 0o755); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("mkdir docroot: %v", err)}
+		}
+
+		spec := webdrv.VhostSpec{
+			Domain:         p.Domain,
+			User:           p.User,
+			DocRoot:        docRoot,
+			Engine:         webdrv.Engine(p.Engine),
+			Runtime:        webdrv.Runtime(p.Runtime),
+			RuntimeVersion: p.RuntimeVersion,
+			ProxyPort:      p.ProxyPort,
+		}
+
+		if spec.Runtime == webdrv.RuntimePHP {
+			ver := p.RuntimeVersion
+			if ver == "" {
+				ver = "8.2"
+			}
+			sock := r.phpMgr.SocketPath(p.Domain, ver)
+			spec.PHPSocketPath = sock
+			if err := r.phpMgr.EnsurePool(phpdrv.PoolSpec{
+				Domain:     p.Domain,
+				User:       p.User,
+				Version:    ver,
+				SocketPath: sock,
+			}); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("php pool: %v", err)}
+			}
+		}
+
+		var drv webdrv.WebEngineDriver
+		switch spec.Engine {
+		case webdrv.EngineApache:
+			drv = r.apache
+		default:
+			drv = r.nginx
+		}
+
+		if err := drv.CreateVhost(spec); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := drv.TestConfig(); err == nil {
+			_ = drv.Reload()
+		}
+
+		b, _ := json.Marshal(map[string]any{
+			"domain":   p.Domain,
+			"doc_root": docRoot,
+			"engine":   drv.Name(),
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "ssl.issue":
+		var p struct {
+			Domain    string `json:"domain"`
+			Webroot   string `json:"webroot"`
+			Email     string `json:"email"`
+			AutoRenew bool   `json:"auto_renew"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		safeWebroot, err := filedrv.SafeJoin("/home", strings.TrimPrefix(filepath.Clean(p.Webroot), "/home"))
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid webroot"}
+		}
+		paths, err := ssldrv.IssueLetsEncrypt(p.Domain, safeWebroot, p.Email)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if p.AutoRenew {
+			_ = ssldrv.EnsureAutoRenew()
+		}
+		b, _ := json.Marshal(paths)
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "ssl.upload_custom":
+		var p struct {
+			Domain   string `json:"domain"`
+			CertPEM  string `json:"cert_pem"`
+			KeyPEM   string `json:"key_pem"`
+			CABundle string `json:"ca_bundle"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		paths, err := ssldrv.SaveCustomCert(p.Domain, p.CertPEM, p.KeyPEM, p.CABundle)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(paths)
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "vhost.delete":
+		var p struct {
+			Domain string `json:"domain"`
+			Engine string `json:"engine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if p.Engine == "apache" {
+			_ = r.apache.DeleteVhost(p.Domain)
+		} else {
+			_ = r.nginx.DeleteVhost(p.Domain)
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "site.app_install":
+		var p struct {
+			AppID   string `json:"app_id"`
+			DocRoot string `json:"doc_root"`
+			GitURL  string `json:"git_url"`
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		safeDocRoot, err := filedrv.SafeJoin("/home", strings.TrimPrefix(filepath.Clean(p.DocRoot), "/home"))
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid doc_root"}
+		}
+		msg, err := appdrv.InstallOfficialApp(p.AppID, safeDocRoot, p.GitURL, p.Version)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "app.create":
+		var p struct {
+			Name      string `json:"name"`
+			Runtime   string `json:"runtime"`
+			User      string `json:"user"`
+			WorkDir   string `json:"work_dir"`
+			ExecStart string `json:"exec_start"`
+			Port      int    `json:"port"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		userWebBase := filepath.Join("/home", p.User, "web")
+		safeWorkDir, err := filedrv.SafeJoin(userWebBase, strings.TrimPrefix(filepath.Clean(p.WorkDir), userWebBase))
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid work_dir"}
+		}
+		err = r.appMgr.CreateOrUpdate(appdrv.AppSpec{
+			Name:      p.Name,
+			Runtime:   p.Runtime,
+			User:      p.User,
+			WorkDir:   safeWorkDir,
+			ExecStart: p.ExecStart,
+			Port:      p.Port,
+		})
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"unit": appdrv.UnitName(p.Name)})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "app.control":
+		var p struct {
+			Name   string `json:"name"`
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.appMgr.Control(p.Name, p.Action); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "app.logs":
+		var p struct {
+			Name  string `json:"name"`
+			Lines int    `json:"lines"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		logs, err := r.appMgr.Logs(p.Name, p.Lines)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"logs": logs})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "db.create":
+		var p struct {
+			Engine  string `json:"engine"`
+			DBName  string `json:"db_name"`
+			DBUser  string `json:"db_user"`
+			DBPass  string `json:"db_pass"`
+			SysUser string `json:"sys_user"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		spec := dbdrv.DBSpec{
+			Engine:  dbdrv.Engine(p.Engine),
+			DBName:  p.DBName,
+			DBUser:  p.DBUser,
+			DBPass:  p.DBPass,
+			SysUser: p.SysUser,
+		}
+		var drv dbdrv.DatabaseDriver
+		switch spec.Engine {
+		case dbdrv.EnginePostgreSQL:
+			drv = r.pg
+		case dbdrv.EngineSQLite:
+			drv = r.sqliteU
+		default:
+			drv = r.maria
+		}
+		if err := drv.Create(spec); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "db.remote":
+		var p struct {
+			Engine      string `json:"engine"`
+			DBName      string `json:"db_name"`
+			DBUser      string `json:"db_user"`
+			DBPass      string `json:"db_pass"`
+			AllowedHost string `json:"allowed_host"`
+			Enable      bool   `json:"enable"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if p.Engine == "" || p.Engine == "mariadb" {
+			if err := r.maria.SetRemoteAccess(p.DBName, p.DBUser, p.DBPass, p.AllowedHost, p.Enable); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			return ipc.Response{ID: req.ID, OK: true}
+		}
+		return ipc.Response{ID: req.ID, OK: false, Error: "remote toggle currently supported for mariadb"}
+
+	case "fw.allow_port":
+		var p struct {
+			Backend   string `json:"backend"`
+			Port      int    `json:"port"`
+			PortRange string `json:"port_range"`
+			Proto     string `json:"proto"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if p.PortRange != "" && p.Backend != "csf" {
+			if err := r.fwd.AllowPortRange(p.PortRange, p.Proto); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			return ipc.Response{ID: req.ID, OK: true}
+		}
+		var fw fwdrv.FirewallDriver = r.fwd
+		if p.Backend == "csf" {
+			fw = r.csf
+		}
+		if err := fw.AllowPort(p.Port, p.Proto); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "fw.deny_port":
+		var p struct {
+			Backend   string `json:"backend"`
+			PortRange string `json:"port_range"`
+			Proto     string `json:"proto"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.fwd.DenyPortRange(p.PortRange, p.Proto); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "fw.whitelist_ip":
+		var p struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.fwd.WhitelistIPOrCIDR(p.IP); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "fw.block_ip":
+		var p struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		var fw fwdrv.FirewallDriver = r.fwd
+		if p.Backend == "csf" {
+			fw = r.csf
+		}
+		if err := fw.BlockIP(p.IP); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "fw.apply_defaults":
+		var p struct {
+			Backend string `json:"backend"`
+			Profile string `json:"profile"` // "standard" | "powerful"
+			AdminIP string `json:"admin_ip"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Profile == "" {
+			p.Profile = "standard"
+		}
+		var fw fwdrv.FirewallDriver = r.fwd
+		if p.Backend == "csf" {
+			fw = r.csf
+		}
+		allowPorts := []int{22, 80, 443, 8443, 21}
+		if p.Profile == "powerful" {
+			allowPorts = []int{80, 443, 22, 8443}
+			if p.Backend != "csf" {
+				_ = r.fwd.DenyPortRange("21", "tcp")
+				_ = r.fwd.DenyPortRange("53", "tcp")
+				_ = r.fwd.DenyPortRange("53", "udp")
+				if p.AdminIP != "" {
+					_ = r.fwd.WhitelistIPOrCIDR(p.AdminIP)
+				}
+			}
+		}
+		for _, port := range allowPorts {
+			if err := fw.AllowPort(port, "tcp"); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "dns.create_zone":
+		var p struct {
+			Domain     string `json:"domain"`
+			Nameserver string `json:"nameserver"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.pdns.CreateZone(p.Domain, p.Nameserver); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "dns.add_record":
+		var p struct {
+			Domain  string `json:"domain"`
+			Name    string `json:"name"`
+			Type    string `json:"type"`
+			TTL     int    `json:"ttl"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := r.pdns.AddRecord(p.Domain, p.Name, p.Type, p.TTL, p.Content); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "ftp.create":
+		var p struct {
+			FTPUser  string `json:"ftp_user"`
+			SysUser  string `json:"sys_user"`
+			HomeDir  string `json:"home_dir"`
+			Password string `json:"password"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.SysUser); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		userWebBase := filepath.Join("/home", p.SysUser, "web")
+		safeHomeDir, err := filedrv.SafeJoin(userWebBase, strings.TrimPrefix(filepath.Clean(p.HomeDir), userWebBase))
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid home_dir"}
+		}
+		if err := ftpdrv.CreateVirtualUser(p.FTPUser, p.SysUser, safeHomeDir, p.Password); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.list":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		entries, err := filedrv.ListDir(filepath.Join("/home", p.User, "web"), p.RelPath)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"entries": entries})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "file.read":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		content, err := filedrv.ReadFile(filepath.Join("/home", p.User, "web"), p.RelPath)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"content": content})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "file.write":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.WriteFile(filepath.Join("/home", p.User, "web"), p.RelPath, p.Content); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.mkdir":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		target, err := filedrv.SafeJoin(filepath.Join("/home", p.User, "web"), p.RelPath)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.delete":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.DeletePath(filepath.Join("/home", p.User, "web"), p.RelPath); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.rename":
+		var p struct {
+			User   string `json:"user"`
+			SrcRel string `json:"src_rel"`
+			DstRel string `json:"dst_rel"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.RenameOrMove(filepath.Join("/home", p.User, "web"), p.SrcRel, p.DstRel); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.copy":
+		var p struct {
+			User   string `json:"user"`
+			SrcRel string `json:"src_rel"`
+			DstRel string `json:"dst_rel"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.CopyPath(filepath.Join("/home", p.User, "web"), p.SrcRel, p.DstRel); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.chmod":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+			Mode    string `json:"mode"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.ChmodPath(filepath.Join("/home", p.User, "web"), p.RelPath, p.Mode); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.compress":
+		var p struct {
+			User    string `json:"user"`
+			RelPath string `json:"rel_path"`
+			ZipRel  string `json:"zip_rel"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.CompressZip(filepath.Join("/home", p.User, "web"), p.RelPath, p.ZipRel); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	case "file.extract":
+		var p struct {
+			User    string `json:"user"`
+			ZipRel  string `json:"zip_rel"`
+			DestRel string `json:"dest_rel"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := filedrv.ExtractZip(filepath.Join("/home", p.User, "web"), p.ZipRel, p.DestRel); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
+	default:
+		return ipc.Response{ID: req.ID, OK: false, Error: "unknown method: " + req.Method}
+	}
+}
+
+func readMemInfo() (totalMB uint64, usedMB uint64) {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0
+	}
+	var totalKB, availKB uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		val, _ := strconv.ParseUint(fields[1], 10, 64)
+		if fields[0] == "MemTotal:" {
+			totalKB = val
+		} else if fields[0] == "MemAvailable:" {
+			availKB = val
+		}
+	}
+	totalMB = totalKB / 1024
+	if totalKB >= availKB {
+		usedMB = (totalKB - availKB) / 1024
+	}
+	return totalMB, usedMB
+}
+
+func readDiskInfo(path string) (totalGB uint64, freeGB uint64) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0
+	}
+	totalGB = (st.Blocks * uint64(st.Bsize)) / (1024 * 1024 * 1024)
+	freeGB = (st.Bavail * uint64(st.Bsize)) / (1024 * 1024 * 1024)
+	return totalGB, freeGB
+}
+
+func readUptime() uint64 {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return 0
+	}
+	f, _ := strconv.ParseFloat(fields[0], 64)
+	return uint64(f)
+}

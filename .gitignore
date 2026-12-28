@@ -1,0 +1,17 @@
+# Go binaries & test artifacts
+panel-web
+panel-agent
+*.exe
+*.test
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend dependencies (dist/ is kept or built before go build)
+web/node_modules/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.env
