@@ -113,6 +113,7 @@ func (a *ApacheDriver) CreateVhost(spec VhostSpec) error {
 		return err
 	}
 	if a.IsDebian {
+		_, _ = exec.Command("a2enmod", "-q", "proxy", "proxy_fcgi", "setenvif", "rewrite", "ssl").CombinedOutput()
 		out, err := exec.Command("a2ensite", confName).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("a2ensite failed: %s: %w", string(out), err)
