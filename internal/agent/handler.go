@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"webpanel/internal/driver/appdrv"
 	"webpanel/internal/driver/dbdrv"
@@ -294,6 +296,34 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		b, _ := json.Marshal(map[string]any{"message": msg})
 		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "adminer.ensure":
+		if _, err := os.Stat("/opt/webpanel/adminer/index.php"); err != nil {
+			if _, err := osdrv.InstallModule(r.osInfo.ID, "adminer"); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+		}
+		if conn, err := net.DialTimeout("tcp", "127.0.0.1:18444", 300*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return ipc.Response{ID: req.ID, OK: true}
+		}
+		phpBin := ""
+		for _, cand := range []string{"php8.3", "php8.2", "php8.4", "php", "/opt/remi/php83/root/usr/bin/php", "/opt/remi/php82/root/usr/bin/php", "/opt/remi/php84/root/usr/bin/php"} {
+			if p, err := exec.LookPath(cand); err == nil {
+				phpBin = p
+				break
+			}
+		}
+		if phpBin == "" {
+			return ipc.Response{ID: req.ID, OK: false, Error: "PHP CLI tidak ditemukan untuk menjalankan Adminer (install PHP 8.2+ dulu)"}
+		}
+		cmd := exec.Command(phpBin, "-S", "127.0.0.1:18444", "-t", "/opt/webpanel/adminer")
+		if err := cmd.Start(); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		go func() { _ = cmd.Wait() }()
+		time.Sleep(350 * time.Millisecond)
+		return ipc.Response{ID: req.ID, OK: true}
 
 	case "vhost.create":
 		var p ipc.CreateVhostParams

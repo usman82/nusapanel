@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
@@ -1492,6 +1493,19 @@ func main() {
 	mux.HandleFunc("GET /api/v1/insights", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		ins, _ := store.Insights()
 		writeJSON(w, http.StatusOK, ins)
+	}))
+
+	adminerTarget, _ := url.Parse("http://127.0.0.1:18444")
+	adminerProxy := httputil.NewSingleHostReverseProxy(adminerTarget)
+	mux.HandleFunc("/adminer", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/adminer/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/adminer/", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if err := agentClient.CallWithTimeout("adminer.ensure", nil, nil, 30*time.Second); err != nil {
+			writeErr(w, http.StatusBadGateway, "Adminer belum siap (pastikan PHP 8.2+ terpasang)", err)
+			return
+		}
+		http.StripPrefix("/adminer", adminerProxy).ServeHTTP(w, r)
 	}))
 
 	mux.Handle("/", webui.Handler())

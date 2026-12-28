@@ -2257,7 +2257,9 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-slate-500">Host Remote:</span>
                   <input type="text" value={dbRemoteHost} onChange={(e) => setDbRemoteHost(e.target.value)} className="glass-input w-28 rounded-lg px-2 py-1 text-xs" />
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-medium">Adminer Ready (Import & Export SQL)</span>
+                  <a href="/adminer/" target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-sm transition">
+                    Buka Adminer (Import & Export SQL) ↗
+                  </a>
                 </div>
               </div>
               {dbList.length === 0 ? <p className="text-xs text-slate-500">Belum ada database.</p> : dbList.map((d) => (
