@@ -186,8 +186,18 @@ export default function App() {
   const [showWizard, setShowWizard] = useState(false)
   const [wizardSelected, setWizardSelected] = useState(['nginx', 'php8.3', 'mariadb', 'adminer', 'firewalld'])
   const [wizardRunning, setWizardRunning] = useState(false)
-  const [wizardLogs, setWizardLogs] = useState([])
+  const [wizardLogs, setWizardLogs] = useState(() => {
+    try {
+      const saved = localStorage.getItem('nusapanel_wizard_logs')
+      return saved ? JSON.parse(saved) : []
+    } catch {
+      return []
+    }
+  })
   const [busyKey, setBusyKey] = useState('')
+  const [siteAutoDB, setSiteAutoDB] = useState(false)
+  const [siteAutoApp, setSiteAutoApp] = useState('')
+  const [siteResultModal, setSiteResultModal] = useState(null)
 
   // PHP Extensions
   const [phpExts, setPhpExts] = useState([])
@@ -524,6 +534,22 @@ export default function App() {
     })
   }
 
+  function generateSiteDbCreds(domain) {
+    const clean = String(domain || 'site').toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]/g, '').slice(0, 10) || 'site'
+    const randBytes = new Uint8Array(6)
+    if (window.crypto?.getRandomValues) window.crypto.getRandomValues(randBytes)
+    const suffix = Array.from(randBytes.slice(0, 2)).map((b) => b.toString(16).padStart(2, '0')).join('')
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%'
+    const passBytes = new Uint8Array(16)
+    if (window.crypto?.getRandomValues) window.crypto.getRandomValues(passBytes)
+    const dbPass = Array.from(passBytes).map((b) => chars[b % chars.length]).join('')
+    return {
+      dbName: `db_${clean}_${suffix}`,
+      dbUser: `usr_${clean}_${suffix}`,
+      dbPass,
+    }
+  }
+
   // Website handlers
   async function handleCreateWebsite(e) {
     e.preventDefault()
@@ -542,9 +568,51 @@ export default function App() {
       })
       const data = await res.json()
       if (!res.ok) return setSiteMsg(data.error || 'Gagal membuat website')
+
+      const createdSite = data.website
+      const wantDB = siteAutoDB || siteAutoApp === 'wordpress'
+      let dbInfo = null
+      let appInfo = null
+
+      if (wantDB) {
+        const creds = generateSiteDbCreds(createdSite.domain)
+        const dbRes = await apiFetch('/api/v1/databases', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            engine: 'mariadb',
+            db_name: creds.dbName,
+            db_user: creds.dbUser,
+            db_pass: creds.dbPass,
+          }),
+        })
+        const dbData = await dbRes.json()
+        dbInfo = dbRes.ok
+          ? { ok: true, ...creds }
+          : { ok: false, error: dbData.error || 'Gagal membuat database MariaDB' }
+        if (dbRes.ok) loadDatabases()
+      }
+
+      if (siteAutoApp === 'wordpress' && createdSite.doc_root) {
+        const wpRes = await apiFetch('/api/v1/websites/install-app', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ app_id: 'wordpress', doc_root: createdSite.doc_root, git_url: '', version: '' }),
+        })
+        const wpData = await wpRes.json()
+        appInfo = wpRes.ok
+          ? { ok: true, message: wpData.message || 'WordPress berhasil dipasang' }
+          : { ok: false, error: wpData.error || 'Gagal memasang WordPress' }
+      }
+
       setSiteDomain('')
+      setSiteAutoDB(false)
+      setSiteAutoApp('')
       setShowCreateSite(false)
-      setSiteMsg(`Website ${data.website.domain} berhasil dibuat (${data.website.web_engine})`)
+      setSiteMsg(`Website ${createdSite.domain} berhasil dibuat (${createdSite.web_engine})`)
+      if (wantDB || siteAutoApp) {
+        setSiteResultModal({ site: createdSite, db: dbInfo, app: appInfo })
+      }
       loadWebsites()
       loadInsights()
     })
@@ -1179,19 +1247,34 @@ export default function App() {
     setWizardSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
+  function isWizardPkgInstalled(id) {
+    if (id === 'php8.2' || id === 'php8.3' || id === 'php8.4') {
+      const ver = id.replace('php', '')
+      return Array.isArray(phpVersions) && phpVersions.some((p) => String(p.version || p).includes(ver))
+    }
+    return Array.isArray(servicesList) && servicesList.some((s) => s.id === id && (s.installed || s.active))
+  }
+
   async function runWizardInstall() {
     if (wizardSelected.length === 0 || wizardRunning) return
     setWizardRunning(true)
-    setWizardLogs([])
+    const updateLogs = (updater) => {
+      setWizardLogs((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater
+        try { localStorage.setItem('nusapanel_wizard_logs', JSON.stringify(next.slice(-80))) } catch {}
+        return next
+      })
+    }
+    updateLogs([])
     for (const mod of wizardSelected) {
-      setWizardLogs((prev) => [...prev, `⏳ Menginstall ${mod}...`])
+      updateLogs((prev) => [...prev, `⏳ Menginstall ${mod}...`])
       const res = await apiFetch('/api/v1/modules/install', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ module: mod }),
       })
       const data = await res.json()
-      setWizardLogs((prev) => [...prev, res.ok ? `✅ ${mod}: ${data.message || 'berhasil'}` : `❌ ${mod}: ${data.error || 'gagal'}`])
+      updateLogs((prev) => [...prev, res.ok ? `✅ ${mod}: ${data.message || 'berhasil'}` : `❌ ${mod}: ${data.error || 'gagal'}`])
     }
     setWizardRunning(false)
     loadServices()
@@ -1553,9 +1636,36 @@ export default function App() {
                     <input type="number" placeholder="Port App (3000)" value={siteProxyPort} onChange={(e) => setSiteProxyPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
                   ) : <div />}
                 </div>
+                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                  <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={siteAutoDB || siteAutoApp === 'wordpress'}
+                      disabled={siteAutoApp === 'wordpress'}
+                      onChange={(e) => setSiteAutoDB(e.target.checked)}
+                    />
+                    <span>Buat Database MariaDB Otomatis (Pop-up Kredensial)</span>
+                  </label>
+                  {siteRuntime === 'php' && (
+                    <div className="inline-flex items-center gap-2">
+                      <span className="text-slate-500">Auto-Install CMS:</span>
+                      <select
+                        value={siteAutoApp}
+                        onChange={(e) => {
+                          setSiteAutoApp(e.target.value)
+                          if (e.target.value === 'wordpress') setSiteAutoDB(true)
+                        }}
+                        className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800"
+                      >
+                        <option value="">Kosong (Manual)</option>
+                        <option value="wordpress">WordPress Resmi (Auto DB)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
                 <button type="submit" disabled={busyKey === 'website.create'} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-xs px-4 py-2 shadow-sm">
                   {busyKey === 'website.create' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {busyKey === 'website.create' ? 'Memproses...' : 'Buat Website'}
+                  {busyKey === 'website.create' ? 'Memproses Website & DB...' : 'Buat Website'}
                 </button>
               </form>
             )}
@@ -2475,9 +2585,12 @@ export default function App() {
                     { id: 'adminer', label: 'Adminer (Import/Export SQL)' },
                     { id: 'firewalld', label: 'FirewallD' },
                   ].map((item) => (
-                    <label key={item.id} className="flex items-center gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
-                      <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
-                      <span>{item.label}</span>
+                    <label key={item.id} className="flex items-center justify-between gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
+                      <span className="flex items-center gap-2">
+                        <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
+                        <span>{item.label}</span>
+                      </span>
+                      {isWizardPkgInstalled(item.id) && <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">✓ Terpasang</span>}
                     </label>
                   ))}
                 </div>
@@ -2494,9 +2607,12 @@ export default function App() {
                     { id: 'pure-ftpd', label: 'Pure-FTPd Server' },
                     { id: 'pdns', label: 'PowerDNS (Lewati jika pakai Cloudflare)' },
                   ].map((item) => (
-                    <label key={item.id} className="flex items-center gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
-                      <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
-                      <span>{item.label}</span>
+                    <label key={item.id} className="flex items-center justify-between gap-2 rounded-xl bg-white/80 border border-slate-200 px-3 py-2 cursor-pointer">
+                      <span className="flex items-center gap-2">
+                        <input type="checkbox" checked={wizardSelected.includes(item.id)} onChange={() => toggleWizardPkg(item.id)} disabled={wizardRunning} />
+                        <span>{item.label}</span>
+                      </span>
+                      {isWizardPkgInstalled(item.id) && <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">✓ Terpasang</span>}
                     </label>
                   ))}
                 </div>
@@ -2514,6 +2630,53 @@ export default function App() {
               <button onClick={runWizardInstall} disabled={wizardRunning || wizardSelected.length === 0} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs px-5 py-2">
                 {wizardRunning ? 'Sedang Menginstall...' : `Install ${wizardSelected.length} Paket Terpilih`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Pop-up Ringkasan Website, Kredensial Database & WordPress */}
+      {siteResultModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-lg rounded-3xl p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">✅ Website Berhasil Dibuat</h2>
+                <p className="text-xs text-slate-500 mt-0.5">{siteResultModal.site?.domain} ({siteResultModal.site?.web_engine})</p>
+              </div>
+              <button onClick={() => setSiteResultModal(null)} className="text-xs px-3 py-1 rounded-xl border border-slate-200 bg-white text-slate-600">Tutup</button>
+            </div>
+            {siteResultModal.db && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 text-xs">
+                <div className="font-bold text-emerald-800">Kredensial Database MariaDB</div>
+                {siteResultModal.db.ok ? (
+                  <div className="space-y-1.5 font-mono text-[11px] text-slate-800">
+                    <div className="flex justify-between gap-2"><span>Host: <strong>localhost</strong></span></div>
+                    <div className="flex justify-between items-center gap-2">
+                      <span>DB Name: <strong>{siteResultModal.db.dbName}</strong></span>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(siteResultModal.db.dbName)} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px]">Copy</button>
+                    </div>
+                    <div className="flex justify-between items-center gap-2">
+                      <span>DB User: <strong>{siteResultModal.db.dbUser}</strong></span>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(siteResultModal.db.dbUser)} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px]">Copy</button>
+                    </div>
+                    <div className="flex justify-between items-center gap-2">
+                      <span>Password: <strong>{siteResultModal.db.dbPass}</strong></span>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(siteResultModal.db.dbPass)} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px]">Copy</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-rose-700">{siteResultModal.db.error}</div>
+                )}
+              </div>
+            )}
+            {siteResultModal.app && (
+              <div className={`rounded-2xl border p-3 text-xs ${siteResultModal.app.ok ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
+                {siteResultModal.app.ok ? `🎉 ${siteResultModal.app.message} — Buka domain Anda untuk melanjutkan setup WordPress dengan kredensial di atas.` : siteResultModal.app.error}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <a href={`http://${siteResultModal.site?.domain}`} target="_blank" rel="noreferrer" className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700">Buka Website</a>
+              <button onClick={() => setSiteResultModal(null)} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">Selesai</button>
             </div>
           </div>
         </div>
