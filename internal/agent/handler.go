@@ -260,6 +260,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			}); err != nil {
 				return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("php pool: %v", err)}
 			}
+			_ = r.phpMgr.Reload(ver)
 		}
 
 		var drv webdrv.WebEngineDriver
