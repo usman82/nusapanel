@@ -106,29 +106,51 @@ func installUbuntu(mod string) (string, error) {
 }
 
 func installAlma(mod string) (string, error) {
+	// Ensure EPEL is available for pure-ftpd, pdns, redis, and Remi PHP deps.
+	_, _ = exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput()
+
 	var pkgs []string
+	var enableSvc string
 	switch mod {
 	case "nginx":
 		pkgs = []string{"nginx"}
+		enableSvc = "nginx"
 	case "apache2", "httpd":
 		pkgs = []string{"httpd", "mod_ssl"}
+		enableSvc = "httpd"
 	case "mariadb":
 		pkgs = []string{"mariadb-server"}
+		enableSvc = "mariadb"
 	case "postgresql":
 		pkgs = []string{"postgresql-server"}
+		enableSvc = "postgresql"
 	case "pdns":
 		pkgs = []string{"pdns", "pdns-backend-sqlite"}
+		enableSvc = "pdns"
 	case "pure-ftpd":
 		pkgs = []string{"pure-ftpd"}
+		enableSvc = "pure-ftpd"
 	case "firewalld":
 		pkgs = []string{"firewalld"}
+		enableSvc = "firewalld"
 	case "nodejs":
 		pkgs = []string{"nodejs", "npm"}
 	case "redis-server", "redis":
 		pkgs = []string{"redis"}
+		enableSvc = "redis"
 	case "php8.2", "php8.3", "php8.4":
+		info := Detect()
+		major := "9"
+		if strings.HasPrefix(info.Version, "10") {
+			major = "10"
+		}
+		_, _ = exec.Command("dnf", "install", "-y", "-q", "dnf-plugins-core").CombinedOutput()
+		_, _ = exec.Command("dnf", "config-manager", "--set-enabled", "crb").CombinedOutput()
+		_, _ = exec.Command("dnf", "install", "-y", "-q", fmt.Sprintf("https://rpms.remirepo.net/enterprise/remi-release-%s.rpm", major)).CombinedOutput()
+
 		verNoDot := strings.ReplaceAll(strings.TrimPrefix(mod, "php"), ".", "")
 		prefix := "php" + verNoDot + "-php-"
+		enableSvc = "php" + verNoDot + "-php-fpm"
 		pkgs = []string{
 			prefix + "fpm", prefix + "cli", prefix + "mysqlnd", prefix + "pgsql",
 			prefix + "pdo", prefix + "mbstring", prefix + "xml", prefix + "zip",
@@ -141,6 +163,12 @@ func installAlma(mod string) (string, error) {
 	out, err := exec.Command("dnf", args...).CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("dnf install %s: %w", strings.Join(pkgs, " "), err)
+	}
+	if enableSvc != "" {
+		if mod == "postgresql" {
+			_, _ = exec.Command("postgresql-setup", "--initdb").CombinedOutput()
+		}
+		_, _ = exec.Command("systemctl", "enable", "--now", enableSvc).CombinedOutput()
 	}
 	return "Installed: " + strings.Join(pkgs, ", "), nil
 }

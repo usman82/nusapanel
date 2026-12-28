@@ -109,9 +109,9 @@ user = {{.User}}
 group = {{.User}}
 
 listen = {{.SocketPath}}
-listen.owner = www-data
-listen.group = www-data
-listen.mode = 0660
+listen.owner = {{.ListenOwner}}
+listen.group = {{.ListenOwner}}
+listen.mode = 0666
 
 pm = dynamic
 pm.max_children = 10
@@ -122,10 +122,11 @@ pm.max_requests = 500
 `
 
 type PoolSpec struct {
-	Domain     string
-	User       string
-	Version    string // e.g. "8.2", "8.3", "8.4"
-	SocketPath string
+	Domain      string
+	User        string
+	ListenOwner string
+	Version     string // e.g. "8.2", "8.3", "8.4"
+	SocketPath  string
 }
 
 type Manager struct {
@@ -164,16 +165,28 @@ func (m *Manager) EnsurePool(spec PoolSpec) error {
 	if !IsValidVersion(spec.Version) {
 		return fmt.Errorf("unsupported PHP version (allowed: 8.2, 8.3, 8.4), got %s", spec.Version)
 	}
+	defaultWebUser := "www-data"
+	if m.OSID == "almalinux" {
+		if _, err := user.Lookup("apache"); err == nil {
+			defaultWebUser = "apache"
+		} else if _, err := user.Lookup("nginx"); err == nil {
+			defaultWebUser = "nginx"
+		} else {
+			defaultWebUser = "nobody"
+		}
+	} else if _, err := user.Lookup("www-data"); err != nil {
+		defaultWebUser = "nobody"
+	}
+	if spec.ListenOwner == "" {
+		spec.ListenOwner = defaultWebUser
+	}
 	if spec.User == "" || spec.User == "root" {
-		spec.User = "www-data"
+		spec.User = defaultWebUser
 	}
 	if _, err := user.Lookup(spec.User); err != nil {
-		if _, err2 := user.Lookup("www-data"); err2 == nil {
-			spec.User = "www-data"
-		} else {
-			spec.User = "nobody"
-		}
+		spec.User = defaultWebUser
 	}
+	_ = os.MkdirAll("/run/php", 0o755)
 	if spec.SocketPath == "" {
 		spec.SocketPath = m.SocketPath(spec.Domain, spec.Version)
 	}
