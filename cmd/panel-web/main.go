@@ -2,18 +2,24 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,6 +88,20 @@ func main() {
 		writeJSON(w, http.StatusCreated, map[string]any{"user": u})
 	})
 
+	mux.HandleFunc("GET /api/v1/auth/login-options", func(w http.ResponseWriter, r *http.Request) {
+		sec := loadLoginSecurity(store)
+		resp := map[string]any{
+			"captcha_mode": sec.CaptchaMode,
+			"site_key":     sec.SiteKey,
+		}
+		if sec.CaptchaMode == "builtin" {
+			id, question := newBuiltinCaptcha()
+			resp["challenge_id"] = id
+			resp["question"] = question
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}))
+
 	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
 		if !authMgr.AllowLoginAttempt(ip) {
@@ -89,14 +109,28 @@ func main() {
 			return
 		}
 		var req struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
+			Username     string `json:"username"`
+			Password     string `json:"password"`
+			CaptchaID    string `json:"captcha_id"`
+			CaptchaToken string `json:"captcha_token"`
 		}
 		if err := decodeJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		u, err := store.GetUserByUsername(req.Username)
+		sec := loadLoginSecurity(store)
+		if !verifyLoginCaptcha(r.Context(), sec, req.CaptchaID, req.CaptchaToken, ip) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "verifikasi CAPTCHA gagal atau kedaluwarsa"})
+			return
+		}
+		ident := strings.TrimSpace(req.Username)
+		var u *db.User
+		var err error
+		if strings.Contains(ident, "@") {
+			u, err = store.GetUserByEmail(ident)
+		} else {
+			u, err = store.GetUserByUsername(ident)
+		}
 		if err != nil {
 			auth.DummyCheckPassword(req.Password)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
@@ -124,6 +158,119 @@ func main() {
 		store.LogAudit(&u.ID, "auth.login", u.Username, ip)
 		writeJSON(w, http.StatusOK, map[string]any{"user": u})
 	})
+
+	mux.HandleFunc("POST /api/v1/auth/forgot-password", func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if !authMgr.AllowLoginAttempt(ip) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "terlalu banyak percobaan, coba lagi nanti"})
+			return
+		}
+		var req struct {
+			Email string `json:"email"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || !strings.Contains(req.Email, "@") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "email valid wajib diisi"})
+			return
+		}
+		rawSMTP, err := store.GetSetting("smtp_config")
+		if err != nil || rawSMTP == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SMTP belum dikonfigurasi. Hubungi administrator server untuk reset password."})
+			return
+		}
+		var smtpCfg notify.SMTPConfig
+		if err := json.Unmarshal([]byte(rawSMTP), &smtpCfg); err != nil || smtpCfg.Validate() != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "konfigurasi SMTP belum valid"})
+			return
+		}
+		if u, err := store.GetUserByEmail(strings.TrimSpace(req.Email)); err == nil && u.Status == "active" {
+			code := newResetCode(u.Email)
+			body := fmt.Sprintf("Halo %s,\n\nKode reset password NusaPanel Anda adalah:\n\n%s\n\nKode ini berlaku selama 15 menit. Abaikan email ini jika Anda tidak meminta reset password.", u.Username, code)
+			_ = notify.SendEmail(smtpCfg, u.Email, "Reset Password NusaPanel", body)
+			store.LogAudit(&u.ID, "auth.forgot_password", u.Email, ip)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": "Jika email terdaftar dan aktif, kode reset password telah dikirim."})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/reset-password", func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if !authMgr.AllowLoginAttempt(ip) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "terlalu banyak percobaan, coba lagi nanti"})
+			return
+		}
+		var req struct {
+			Email       string `json:"email"`
+			Code        string `json:"code"`
+			NewPassword string `json:"new_password"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Email == "" || req.Code == "" || len(req.NewPassword) < 8 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "email, kode reset, dan password baru (min 8 karakter) wajib diisi"})
+			return
+		}
+		if !verifyResetCode(req.Email, req.Code) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "kode reset tidak valid atau sudah kedaluwarsa"})
+			return
+		}
+		u, err := store.GetUserByEmail(strings.TrimSpace(req.Email))
+		if err != nil || u.Status != "active" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "akun tidak ditemukan"})
+			return
+		}
+		hash, err := auth.HashPassword(req.NewPassword)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memproses password", err)
+			return
+		}
+		if err := store.UpdateUserPassword(u.ID, hash); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memperbarui password", err)
+			return
+		}
+		store.LogAudit(&u.ID, "auth.reset_password", u.Email, ip)
+		writeJSON(w, http.StatusOK, map[string]any{"message": "Password berhasil diperbarui. Silakan login kembali."})
+	})
+
+	mux.HandleFunc("GET /api/v1/security/login-settings", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		sec := loadLoginSecurity(store)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"captcha_mode": sec.CaptchaMode,
+			"site_key":     sec.SiteKey,
+			"has_secret":   sec.SecretKey != "",
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/login-settings", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CaptchaMode string `json:"captcha_mode"`
+			SiteKey     string `json:"site_key"`
+			SecretKey   string `json:"secret_key"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		switch req.CaptchaMode {
+		case "off", "builtin", "turnstile", "recaptcha":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "captcha_mode harus off, builtin, turnstile, atau recaptcha"})
+			return
+		}
+		existing := loadLoginSecurity(store)
+		if req.SecretKey == "" {
+			req.SecretKey = existing.SecretKey
+		}
+		sec := loginSecurityConfig{
+			CaptchaMode: req.CaptchaMode,
+			SiteKey:     strings.TrimSpace(req.SiteKey),
+			SecretKey:   strings.TrimSpace(req.SecretKey),
+		}
+		b, _ := json.Marshal(sec)
+		if err := store.SetSetting("login_security", string(b)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan pengaturan login", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "security.login_settings", sec.CaptchaMode, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "captcha_mode": sec.CaptchaMode})
+	}))
 
 	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("panel_session"); err == nil {
@@ -1348,4 +1495,155 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+type loginSecurityConfig struct {
+	CaptchaMode string `json:"captcha_mode"`
+	SiteKey     string `json:"site_key"`
+	SecretKey   string `json:"secret_key"`
+}
+
+func loadLoginSecurity(store *db.Store) loginSecurityConfig {
+	cfg := loginSecurityConfig{CaptchaMode: "off"}
+	if raw, err := store.GetSetting("login_security"); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	if cfg.CaptchaMode == "" {
+		cfg.CaptchaMode = "off"
+	}
+	return cfg
+}
+
+type challengeEntry struct {
+	answerHash string
+	expiresAt  time.Time
+}
+
+var (
+	captchaMu    sync.Mutex
+	captchaStore = map[string]challengeEntry{}
+	resetMu      sync.Mutex
+	resetStore   = map[string]challengeEntry{}
+)
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func randInt(max int64) int64 {
+	n, err := rand.Int(rand.Reader, big.NewInt(max))
+	if err != nil {
+		return 1
+	}
+	return n.Int64()
+}
+
+func newBuiltinCaptcha() (string, string) {
+	a := randInt(9) + 1
+	b := randInt(9) + 1
+	buf := make([]byte, 12)
+	_, _ = rand.Read(buf)
+	id := hex.EncodeToString(buf)
+	ans := fmt.Sprintf("%d", a+b)
+
+	captchaMu.Lock()
+	now := time.Now()
+	for k, v := range captchaStore {
+		if now.After(v.expiresAt) {
+			delete(captchaStore, k)
+		}
+	}
+	captchaStore[id] = challengeEntry{
+		answerHash: sha256Hex(ans),
+		expiresAt:  now.Add(5 * time.Minute),
+	}
+	captchaMu.Unlock()
+	return id, fmt.Sprintf("%d + %d = ?", a, b)
+}
+
+func verifyLoginCaptcha(ctx context.Context, cfg loginSecurityConfig, id, token, remoteIP string) bool {
+	switch cfg.CaptchaMode {
+	case "", "off":
+		return true
+	case "builtin":
+		if id == "" || strings.TrimSpace(token) == "" {
+			return false
+		}
+		captchaMu.Lock()
+		ent, ok := captchaStore[id]
+		if ok {
+			delete(captchaStore, id)
+		}
+		captchaMu.Unlock()
+		if !ok || time.Now().After(ent.expiresAt) {
+			return false
+		}
+		return ent.answerHash == sha256Hex(strings.TrimSpace(token))
+	case "turnstile", "recaptcha":
+		if cfg.SecretKey == "" || strings.TrimSpace(token) == "" {
+			return false
+		}
+		endpoint := "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+		if cfg.CaptchaMode == "recaptcha" {
+			endpoint = "https://www.google.com/recaptcha/api/siteverify"
+		}
+		form := url.Values{}
+		form.Set("secret", cfg.SecretKey)
+		form.Set("response", strings.TrimSpace(token))
+		if remoteIP != "" {
+			form.Set("remoteip", remoteIP)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+		if err != nil {
+			return false
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		client := &http.Client{Timeout: 6 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Success bool `json:"success"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+			return false
+		}
+		return out.Success
+	default:
+		return false
+	}
+}
+
+func newResetCode(email string) string {
+	code := fmt.Sprintf("%06d", randInt(1000000))
+	key := strings.ToLower(strings.TrimSpace(email))
+	resetMu.Lock()
+	now := time.Now()
+	for k, v := range resetStore {
+		if now.After(v.expiresAt) {
+			delete(resetStore, k)
+		}
+	}
+	resetStore[key] = challengeEntry{
+		answerHash: sha256Hex(code),
+		expiresAt:  now.Add(15 * time.Minute),
+	}
+	resetMu.Unlock()
+	return code
+}
+
+func verifyResetCode(email, code string) bool {
+	key := strings.ToLower(strings.TrimSpace(email))
+	resetMu.Lock()
+	ent, ok := resetStore[key]
+	if ok && time.Now().Before(ent.expiresAt) && ent.answerHash == sha256Hex(strings.TrimSpace(code)) {
+		delete(resetStore, key)
+		resetMu.Unlock()
+		return true
+	}
+	resetMu.Unlock()
+	return false
 }

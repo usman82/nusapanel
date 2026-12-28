@@ -19,9 +19,11 @@ var allowedModules = map[string]bool{
 	"firewalld":  true,
 	"php8.2":     true,
 	"php8.3":     true,
-	"php8.4":     true,
-	"nodejs":     true,
-	"adminer":    true,
+	"php8.4":       true,
+	"nodejs":       true,
+	"adminer":      true,
+	"redis-server": true,
+	"redis":        true,
 }
 
 func ValidateModule(mod string) error {
@@ -75,6 +77,8 @@ func installUbuntu(mod string) (string, error) {
 		pkgs = []string{"firewalld"}
 	case "nodejs":
 		pkgs = []string{"nodejs", "npm"}
+	case "redis-server", "redis":
+		pkgs = []string{"redis-server"}
 	case "php8.2", "php8.3", "php8.4":
 		// Ensure Ondrej PPA for PHP 8.2/8.3/8.4 on Ubuntu 22.04+
 		_, _ = exec.Command("apt-get", "update", "-qq").CombinedOutput()
@@ -120,6 +124,8 @@ func installAlma(mod string) (string, error) {
 		pkgs = []string{"firewalld"}
 	case "nodejs":
 		pkgs = []string{"nodejs", "npm"}
+	case "redis-server", "redis":
+		pkgs = []string{"redis"}
 	case "php8.2", "php8.3", "php8.4":
 		verNoDot := strings.ReplaceAll(strings.TrimPrefix(mod, "php"), ".", "")
 		prefix := "php" + verNoDot + "-php-"

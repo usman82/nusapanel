@@ -182,6 +182,23 @@ func (s *Store) GetUserByUsername(username string) (*User, error) {
 	return &u, nil
 }
 
+func (s *Store) GetUserByEmail(email string) (*User, error) {
+	var u User
+	err := s.db.QueryRow(
+		`SELECT id, username, email, password_hash, role, status, created_at FROM users WHERE LOWER(email) = LOWER(?)`,
+		email,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) UpdateUserPassword(userID int64, passwordHash string) error {
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	return err
+}
+
 func (s *Store) ListUsers() ([]User, error) {
 	rows, err := s.db.Query(`SELECT id, username, email, role, status, created_at FROM users ORDER BY id ASC LIMIT 500`)
 	if err != nil {

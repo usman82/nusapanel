@@ -194,8 +194,10 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			Active    bool   `json:"active"`
 		}
 		apacheUnit := "httpd"
+		redisUnit := "redis"
 		if r.osInfo.ID == "ubuntu" {
 			apacheUnit = "apache2"
+			redisUnit = "redis-server"
 		}
 		candidates := []struct {
 			id    string
@@ -206,6 +208,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			{apacheUnit, "Apache Web Server", "apachectl"},
 			{"mariadb", "MariaDB Database", "mariadbd"},
 			{"postgresql", "PostgreSQL Database", "psql"},
+			{redisUnit, "Redis Cache Server", "redis-server"},
 			{"pdns", "PowerDNS Server", "pdnsutil"},
 			{"pure-ftpd", "Pure-FTPd Server", "pure-pw"},
 			{"firewalld", "FirewallD", "firewall-cmd"},
@@ -238,7 +241,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
 		}
 		switch p.Service {
-		case "nginx", "apache2", "httpd", "mariadb", "postgresql", "pdns", "pure-ftpd", "firewalld":
+		case "nginx", "apache2", "httpd", "mariadb", "postgresql", "redis-server", "redis", "pdns", "pure-ftpd", "firewalld":
 		default:
 			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported service"}
 		}

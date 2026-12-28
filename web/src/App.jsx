@@ -7,6 +7,8 @@ import {
   Cpu,
   Database,
   Edit3,
+  Eye,
+  EyeOff,
   FilePlus,
   FolderOpen,
   FolderPlus,
@@ -192,6 +194,21 @@ export default function App() {
   const [phpExtSearch, setPhpExtSearch] = useState('')
   const [phpExtMsg, setPhpExtMsg] = useState('')
 
+  // Login Security & Forgot Password
+  const [showPass, setShowPass] = useState(false)
+  const [loginOpts, setLoginOpts] = useState({ captcha_mode: 'off', site_key: '', challenge_id: '', question: '' })
+  const [captchaToken, setCaptchaToken] = useState('')
+  const [forgotStep, setForgotStep] = useState('')
+  const [forgotEmail, setForgotEmail] = useState('')
+  const [resetCode, setResetCode] = useState('')
+  const [resetNewPass, setResetNewPass] = useState('')
+  const [authNotice, setAuthNotice] = useState('')
+  const [secCaptchaMode, setSecCaptchaMode] = useState('off')
+  const [secSiteKey, setSecSiteKey] = useState('')
+  const [secSecretKey, setSecSecretKey] = useState('')
+  const [secHasSecret, setSecHasSecret] = useState(false)
+  const [secMsg, setSecMsg] = useState('')
+
   async function apiFetch(url, options) {
     const res = await fetch(url, options)
     if (res.status === 401) setUser(null)
@@ -229,9 +246,35 @@ export default function App() {
         loadSystemInfo()
         loadInsights()
         checkNeedsServiceWizard()
+      } else {
+        loadLoginOptions()
       }
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function loadLoginOptions() {
+    try {
+      const res = await fetch('/api/v1/auth/login-options')
+      if (res.ok) {
+        const d = await res.json()
+        setLoginOpts(d)
+        setCaptchaToken('')
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadLoginSecurity() {
+    const res = await apiFetch('/api/v1/security/login-settings')
+    if (res.ok) {
+      const d = await res.json()
+      setSecCaptchaMode(d.captcha_mode || 'off')
+      setSecSiteKey(d.site_key || '')
+      setSecHasSecret(!!d.has_secret)
+      setSecSecretKey('')
     }
   }
 
@@ -356,7 +399,10 @@ export default function App() {
       loadFirewallRules()
       loadServices()
     }
-    if (active === 'email') loadSmtp()
+    if (active === 'email') {
+      loadSmtp()
+      loadLoginSecurity()
+    }
   }, [user, active])
 
   // Auth handlers
@@ -377,18 +423,80 @@ export default function App() {
   async function handleLogin(e) {
     e.preventDefault()
     setAuthError('')
+    setAuthNotice('')
     const res = await fetch('/api/v1/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({
+        username,
+        password,
+        captcha_id: loginOpts.challenge_id || '',
+        captcha_token: captchaToken,
+      }),
     })
     const data = await res.json()
-    if (!res.ok) return setAuthError(data.error || 'Login failed')
+    if (!res.ok) {
+      loadLoginOptions()
+      return setAuthError(data.error || 'Login failed')
+    }
     setUser(data.user)
     setPassword('')
+    setCaptchaToken('')
     loadSystemInfo()
     loadInsights()
     checkNeedsServiceWizard()
+  }
+
+  async function handleForgotPassword(e) {
+    e.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    const res = await fetch('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: forgotEmail }),
+    })
+    const data = await res.json()
+    if (!res.ok) return setAuthError(data.error || 'Gagal mengirim kode reset')
+    setAuthNotice(data.message || 'Kode reset terkirim ke email Anda.')
+    setForgotStep('reset')
+  }
+
+  async function handleResetPassword(e) {
+    e.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    const res = await fetch('/api/v1/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: forgotEmail, code: resetCode, new_password: resetNewPass }),
+    })
+    const data = await res.json()
+    if (!res.ok) return setAuthError(data.error || 'Gagal reset password')
+    setAuthNotice(data.message || 'Password diperbarui. Silakan login.')
+    setForgotStep('')
+    setResetCode('')
+    setResetNewPass('')
+  }
+
+  async function handleSaveLoginSecurity(e) {
+    e.preventDefault()
+    await withBusy('sec.login', async () => {
+      setSecMsg('')
+      const res = await apiFetch('/api/v1/security/login-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          captcha_mode: secCaptchaMode,
+          site_key: secSiteKey,
+          secret_key: secSecretKey,
+        }),
+      })
+      const data = await res.json()
+      setSecMsg(res.ok ? `Keamanan Login diperbarui (CAPTCHA: ${secCaptchaMode})` : (data.error || 'Gagal menyimpan pengaturan'))
+      loadLoginSecurity()
+      loadLoginOptions()
+    })
   }
 
   async function handleLogout() {
@@ -1109,24 +1217,89 @@ export default function App() {
   if (needsSetup || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#eef6f1] via-[#f8fafc] to-[#eaf2f8] p-4">
-        <form onSubmit={needsSetup ? handleSetup : handleLogin} className="glass-panel w-full max-w-sm rounded-3xl p-7 space-y-4">
-          <div className="flex items-center gap-3">
-            <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
-            <div>
-              <h1 className="text-lg font-semibold text-slate-800">{needsSetup ? 'Setup Awal SuperAdmin' : 'Masuk ke NusaPanel'}</h1>
-              <p className="text-xs text-slate-500">{needsSetup ? 'Buat akun administrator utama.' : 'Multi-Engine Control Panel'}</p>
+        {!needsSetup && forgotStep === 'request' ? (
+          <form onSubmit={handleForgotPassword} className="glass-panel w-full max-w-sm rounded-3xl p-7 space-y-4">
+            <div className="flex items-center gap-3">
+              <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
+              <div>
+                <h1 className="text-lg font-semibold text-slate-800">Lupa Password</h1>
+                <p className="text-xs text-slate-500">Kirim kode reset via SMTP Relay</p>
+              </div>
             </div>
-          </div>
-          {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
-          <div className="space-y-3">
-            <input type="text" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
-            {needsSetup && <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />}
-            <input type="password" placeholder="Password (min 8 karakter)" value={password} onChange={(e) => setPassword(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
-          </div>
-          <button type="submit" className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-2.5 shadow-sm transition">
-            {needsSetup ? 'Simpan & Lanjutkan' : 'Masuk'}
-          </button>
-        </form>
+            {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
+            {authNotice && <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{authNotice}</div>}
+            <input type="email" placeholder="Alamat Email Akun" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800" />
+            <button type="submit" className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-2.5 shadow-sm transition">Kirim Kode Reset</button>
+            <button type="button" onClick={() => { setForgotStep(''); setAuthError(''); setAuthNotice('') }} className="w-full text-xs text-slate-500 hover:text-slate-700">Kembali ke Login</button>
+          </form>
+        ) : !needsSetup && forgotStep === 'reset' ? (
+          <form onSubmit={handleResetPassword} className="glass-panel w-full max-w-sm rounded-3xl p-7 space-y-4">
+            <div className="flex items-center gap-3">
+              <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
+              <div>
+                <h1 className="text-lg font-semibold text-slate-800">Reset Password</h1>
+                <p className="text-xs text-slate-500">Masukkan kode 6 digit dari email Anda</p>
+              </div>
+            </div>
+            {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
+            {authNotice && <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{authNotice}</div>}
+            <div className="space-y-3">
+              <input type="email" placeholder="Email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800" />
+              <input type="text" placeholder="Kode 6 Digit" value={resetCode} onChange={(e) => setResetCode(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800" />
+              <input type="password" placeholder="Password Baru (min 8 karakter)" value={resetNewPass} onChange={(e) => setResetNewPass(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800" />
+            </div>
+            <button type="submit" className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-2.5 shadow-sm transition">Simpan Password Baru</button>
+            <button type="button" onClick={() => { setForgotStep(''); setAuthError(''); setAuthNotice('') }} className="w-full text-xs text-slate-500 hover:text-slate-700">Kembali ke Login</button>
+          </form>
+        ) : (
+          <form onSubmit={needsSetup ? handleSetup : handleLogin} className="glass-panel w-full max-w-sm rounded-3xl p-7 space-y-4">
+            <div className="flex items-center gap-3">
+              <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
+              <div>
+                <h1 className="text-lg font-semibold text-slate-800">{needsSetup ? 'Setup Awal SuperAdmin' : 'Masuk ke NusaPanel'}</h1>
+                <p className="text-xs text-slate-500">{needsSetup ? 'Buat akun administrator utama.' : 'Multi-Engine Control Panel'}</p>
+              </div>
+            </div>
+            {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
+            {authNotice && <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{authNotice}</div>}
+            <div className="space-y-3">
+              <input type="text" placeholder={needsSetup ? 'Username' : 'Username atau Email'} value={username} onChange={(e) => setUsername(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
+              {needsSetup && <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />}
+              <div>
+                {!needsSetup && (
+                  <div className="flex justify-end mb-1">
+                    <button type="button" onClick={() => { setForgotStep('request'); setAuthError(''); setAuthNotice('') }} className="text-[11px] text-emerald-700 hover:underline">Lupa password?</button>
+                  </div>
+                )}
+                <div className="relative">
+                  <input type={showPass ? 'text' : 'password'} placeholder="Password (min 8 karakter)" value={password} onChange={(e) => setPassword(e.target.value)} required className="glass-input w-full rounded-xl px-3.5 py-2.5 pr-10 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
+                  <button type="button" onClick={() => setShowPass(!showPass)} className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600" aria-label="Toggle password">
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              {!needsSetup && loginOpts.captcha_mode === 'builtin' && (
+                <div className="rounded-xl bg-white/75 border border-slate-200/80 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700">Verifikasi Keamanan: <span className="text-emerald-700 font-mono">{loginOpts.question}</span></span>
+                    <button type="button" onClick={loadLoginOptions} className="text-slate-400 hover:text-emerald-600" title="Muat ulang soal"><RefreshCw className="w-3.5 h-3.5" /></button>
+                  </div>
+                  <input type="text" placeholder="Jawaban angka..." value={captchaToken} onChange={(e) => setCaptchaToken(e.target.value)} required className="glass-input w-full rounded-lg px-3 py-1.5 text-xs text-slate-800" />
+                </div>
+              )}
+              {!needsSetup && (loginOpts.captcha_mode === 'turnstile' || loginOpts.captcha_mode === 'recaptcha') && (
+                <div className="rounded-xl bg-white/75 border border-slate-200/80 p-3 space-y-1.5 text-xs">
+                  <div className="font-semibold text-slate-700">CAPTCHA ({loginOpts.captcha_mode === 'turnstile' ? 'Cloudflare Turnstile' : 'Google reCAPTCHA'}) Aktif</div>
+                  <input type="text" placeholder="Tempel response token CAPTCHA" value={captchaToken} onChange={(e) => setCaptchaToken(e.target.value)} required className="glass-input w-full rounded-lg px-3 py-1.5 text-xs text-slate-800" />
+                  <div className="text-[10px] text-slate-500">Site Key: <span className="font-mono">{loginOpts.site_key || '-'}</span></div>
+                </div>
+              )}
+            </div>
+            <button type="submit" className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-2.5 shadow-sm transition">
+              {needsSetup ? 'Simpan & Lanjutkan' : 'Masuk'}
+            </button>
+          </form>
+        )}
       </div>
     )
   }
@@ -2080,6 +2253,26 @@ export default function App() {
             <form onSubmit={handleTestSmtp} className="glass-panel rounded-2xl p-5 flex gap-3">
               <input type="email" placeholder="Email tujuan test" value={smtpTestTo} onChange={(e) => setSmtpTestTo(e.target.value)} required className="glass-input flex-1 rounded-xl px-3 py-2 text-xs" />
               <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Kirim Test</button>
+            </form>
+            <form onSubmit={handleSaveLoginSecurity} className="glass-panel rounded-2xl p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-800">Keamanan Login & CAPTCHA</h2>
+                <p className="text-[11px] text-slate-500">Aktifkan verifikasi anti-bot pada halaman login setelah panel siap digunakan.</p>
+              </div>
+              {secMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{secMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <select value={secCaptchaMode} onChange={(e) => setSecCaptchaMode(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-slate-800">
+                  <option value="off">CAPTCHA: Nonaktif (Default)</option>
+                  <option value="builtin">CAPTCHA: Offline Built-in (Tanpa API Key)</option>
+                  <option value="turnstile">CAPTCHA: Cloudflare Turnstile</option>
+                  <option value="recaptcha">CAPTCHA: Google reCAPTCHA v2</option>
+                </select>
+                <input type="text" placeholder="Site Key (khusus Turnstile/reCAPTCHA)" value={secSiteKey} onChange={(e) => setSecSiteKey(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-slate-800" />
+                <input type="password" placeholder={secHasSecret ? 'Secret Key (tersimpan, isi untuk ganti)' : 'Secret Key (khusus Turnstile/reCAPTCHA)'} value={secSecretKey} onChange={(e) => setSecSecretKey(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-slate-800" />
+              </div>
+              <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2">
+                {busyKey === 'sec.login' ? 'Menyimpan...' : 'Simpan Keamanan Login'}
+              </button>
             </form>
           </div>
         )}
