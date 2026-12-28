@@ -69,6 +69,7 @@ Type=simple
 User=root
 Environment=PANEL_SOCKET_PATH=/run/panel/agent.sock
 ExecStart=/usr/local/bin/panel-agent
+ExecStartPost=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/panel/agent.sock ] && chown root:paneluser /run/panel/agent.sock && chmod 660 /run/panel/agent.sock && break; sleep 0.5; done'
 Restart=always
 RestartSec=3
 

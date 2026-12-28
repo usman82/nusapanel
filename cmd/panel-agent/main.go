@@ -34,7 +34,14 @@ func main() {
 	}
 	defer ln.Close()
 
-	// Restrict socket permissions so only paneluser/root group can access it.
+	// Restrict socket permissions so paneluser/root group can access it.
+	if grp, err := user.LookupGroup("paneluser"); err == nil {
+		if gid, err := strconv.Atoi(grp.Gid); err == nil {
+			if err := os.Chown(cfg.SocketPath, 0, gid); err != nil {
+				log.Printf("warn: chown socket: %v", err)
+			}
+		}
+	}
 	if err := os.Chmod(cfg.SocketPath, 0o660); err != nil {
 		log.Printf("warn: chmod socket: %v", err)
 	}
