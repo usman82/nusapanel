@@ -303,6 +303,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 			}
 		}
+		_ = os.WriteFile("/opt/webpanel/adminer/adminer.css", []byte(nusaAdminerCSS), 0o644)
 		if conn, err := net.DialTimeout("tcp", "127.0.0.1:18444", 300*time.Millisecond); err == nil {
 			_ = conn.Close()
 			return ipc.Response{ID: req.ID, OK: true}
@@ -1192,3 +1193,156 @@ func ensureDefaultIndex(docRoot, domain, engine string) {
 	}
 	_ = os.WriteFile(filepath.Join(docRoot, "index.html"), buf.Bytes(), 0o644)
 }
+
+const nusaAdminerCSS = `/* NusaPanel Database Studio Theme */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 13px !important;
+  color: #1e293b !important;
+  background: linear-gradient(135deg, #f2f7f4 0%, #f8fafc 55%, #eef4f8 100%) !important;
+  margin: 0 !important;
+}
+#h1, #version, .version, p.logout ~ p, a[href*="adminer.org"] {
+  display: none !important;
+}
+#menu {
+  position: fixed !important;
+  top: 12px !important;
+  left: 12px !important;
+  bottom: 12px !important;
+  width: 240px !important;
+  margin: 0 !important;
+  padding: 14px !important;
+  overflow-y: auto !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  backdrop-filter: blur(14px) !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05) !important;
+}
+#menu h1 {
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  color: #065f46 !important;
+  margin: 0 0 10px 0 !important;
+  padding-bottom: 8px !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+#menu p, #menu ul {
+  margin: 6px 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
+}
+#menu a {
+  display: block !important;
+  padding: 5px 8px !important;
+  border-radius: 8px !important;
+  color: #334155 !important;
+  text-decoration: none !important;
+  font-size: 12px !important;
+}
+#menu a:hover, #menu a.active {
+  background: #ecfdf5 !important;
+  color: #059669 !important;
+  font-weight: 600 !important;
+}
+#content {
+  margin: 12px 14px 14px 268px !important;
+  padding: 20px 22px !important;
+  background: rgba(255, 255, 255, 0.9) !important;
+  backdrop-filter: blur(14px) !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05) !important;
+}
+#breadcrumb {
+  background: #f8fafc !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 10px !important;
+  padding: 7px 12px !important;
+  margin: 0 0 14px 0 !important;
+  font-size: 12px !important;
+}
+h2 {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  color: #0f172a !important;
+  margin: 0 0 12px 0 !important;
+}
+a { color: #059669 !important; }
+input, select, textarea {
+  font-family: inherit !important;
+  font-size: 12px !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 9px !important;
+  padding: 6px 10px !important;
+  background: #ffffff !important;
+  color: #0f172a !important;
+}
+input[type="submit"], button {
+  background: #059669 !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 9px !important;
+  padding: 7px 14px !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+}
+input[type="submit"]:hover, button:hover {
+  background: #10b981 !important;
+}
+table {
+  border-collapse: collapse !important;
+  width: auto !important;
+  min-width: 100% !important;
+  background: #ffffff !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+}
+th, thead td {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+  font-weight: 600 !important;
+  padding: 8px 10px !important;
+  border: 1px solid #e2e8f0 !important;
+}
+td {
+  padding: 7px 10px !important;
+  border: 1px solid #f1f5f9 !important;
+}
+tr:hover td {
+  background: #f8fafc !important;
+}
+.message {
+  background: #ecfdf5 !important;
+  color: #065f46 !important;
+  border: 1px solid #a7f3d0 !important;
+  border-radius: 10px !important;
+  padding: 8px 12px !important;
+}
+.error {
+  background: #fff1f2 !important;
+  color: #be123c !important;
+  border: 1px solid #fecdd3 !important;
+  border-radius: 10px !important;
+  padding: 8px 12px !important;
+}
+.links a {
+  display: inline-block !important;
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+  padding: 4px 10px !important;
+  border-radius: 8px !important;
+  margin-right: 6px !important;
+  text-decoration: none !important;
+  font-size: 12px !important;
+}
+.links a:hover {
+  background: #d1fae5 !important;
+  color: #065f46 !important;
+}
+@media (max-width: 780px) {
+  #menu { position: static !important; width: auto !important; margin: 10px !important; }
+  #content { margin: 10px !important; }
+}
+`

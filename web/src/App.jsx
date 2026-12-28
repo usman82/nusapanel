@@ -2259,7 +2259,7 @@ export default function App() {
                   <span className="text-slate-500">Host Remote:</span>
                   <input type="text" value={dbRemoteHost} onChange={(e) => setDbRemoteHost(e.target.value)} className="glass-input w-28 rounded-lg px-2 py-1 text-xs" />
                   <button type="button" onClick={() => setShowAdminer(!showAdminer)} className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-sm transition">
-                    {showAdminer ? 'Tutup Adminer' : 'Buka Adminer (Import & Export SQL)'}
+                    {showAdminer ? 'Tutup Database Studio' : 'Buka Database Studio (Import & Export SQL)'}
                   </button>
                 </div>
               </div>
@@ -2279,11 +2279,14 @@ export default function App() {
             </div>
             {showAdminer && (
               <div className="glass-panel rounded-2xl p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-800">Adminer — Kelola Database, Import &amp; Export SQL</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">NusaPanel Database Studio — Kelola Tabel, Import &amp; Export SQL</h3>
+                    <p className="text-[11px] text-slate-500">Masuk menggunakan DB User &amp; Password database Anda (Server: <code className="font-mono">localhost</code>).</p>
+                  </div>
                   <button type="button" onClick={() => setShowAdminer(false)} className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Tutup</button>
                 </div>
-                <iframe src="/adminer/" title="Adminer" className="w-full h-[680px] rounded-xl border border-slate-200 bg-white" />
+                <iframe src="/adminer/" title="NusaPanel Database Studio" className="w-full h-[680px] rounded-xl border border-slate-200 bg-white" />
               </div>
             )}
           </div>
