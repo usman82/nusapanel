@@ -1069,7 +1069,7 @@ export default function App() {
             <img src="/logo.svg" alt="NusaPanel" className="h-10 w-10 rounded-2xl shadow-sm" />
             <div>
               <h1 className="text-lg font-semibold text-slate-800">{needsSetup ? 'Setup Awal SuperAdmin' : 'Masuk ke NusaPanel'}</h1>
-              <p className="text-xs text-slate-500">{needsSetup ? 'Buat akun administrator utama.' : 'Multi-Engine Control Plane'}</p>
+              <p className="text-xs text-slate-500">{needsSetup ? 'Buat akun administrator utama.' : 'Multi-Engine Control Panel'}</p>
             </div>
           </div>
           {authError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{authError}</div>}
@@ -1100,7 +1100,7 @@ export default function App() {
           <img src="/logo.svg" alt="NusaPanel" className="h-9 w-9 rounded-xl shadow-sm" />
           <div>
             <div className="text-sm font-bold tracking-tight text-slate-900">NusaPanel</div>
-            <div className="text-[11px] text-slate-500">Server Control Plane</div>
+            <div className="text-[11px] text-slate-500">Server Control Panel</div>
           </div>
         </div>
 
