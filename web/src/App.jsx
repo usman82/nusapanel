@@ -587,6 +587,23 @@ export default function App() {
     })
   }
 
+  async function handleCheckPanelUpdate() {
+    await withBusy('sys.checkUpdate', async () => {
+      setSvcMsg('Mengecek rilis terbaru NusaPanel di GitHub...')
+      const res = await apiFetch('/api/v1/system/update-check')
+      const data = await res.json()
+      if (!res.ok) {
+        setSvcMsg(data.error || 'Gagal mengecek update NusaPanel')
+        return
+      }
+      if (data.has_update) {
+        setSvcMsg(`Update tersedia: ${data.latest_version} (saat ini v${data.current_version}) — ${data.release_url}`)
+      } else {
+        setSvcMsg(`NusaPanel v${data.current_version} (${data.repo}): ${data.message}`)
+      }
+    })
+  }
+
   async function handleSavePhpConfig(e) {
     e.preventDefault()
     await withBusy('php.save', async () => {
@@ -1602,10 +1619,11 @@ export default function App() {
             <div className="glass-panel rounded-2xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold text-slate-800">Kontrol & Installer Layanan Sistem</h2>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button onClick={() => handleInstallModule('nodejs')} className="px-3 py-1.5 rounded-xl bg-sky-100 text-sky-700 font-medium text-xs">Install Node.js</button>
                   <button onClick={() => handleInstallModule('adminer')} className="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-700 font-medium text-xs">Install Adminer</button>
                   <button onClick={handleUpgradeSystem} className="px-3 py-1.5 rounded-xl bg-violet-100 text-violet-700 font-medium text-xs">Update Paket Linux</button>
+                  <button onClick={handleCheckPanelUpdate} className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-800 font-medium text-xs">Cek Update NusaPanel</button>
                 </div>
               </div>
               {svcMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{svcMsg}</div>}
