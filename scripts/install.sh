@@ -78,7 +78,7 @@ EOF
 
 cat >/etc/systemd/system/panel-web.service <<'EOF'
 [Unit]
-Description=NusaPanel Control Plane
+Description=NusaPanel Control Panel
 After=network.target panel-agent.service
 Requires=panel-agent.service
 
@@ -98,9 +98,26 @@ WantedBy=multi-user.target
 EOF
 
 if [[ -x /usr/local/bin/panel-agent ]] && [[ -x /usr/local/bin/panel-web ]]; then
+  INIT_OUT=$(su -s /bin/bash paneluser -c "PANEL_DATA_DIR=/opt/webpanel/data /usr/local/bin/panel-web init-admin" 2>/dev/null || true)
   systemctl daemon-reload
   systemctl enable --now panel-agent panel-web
-  echo "✅ NusaPanel aktif! Buka http://<IP-SERVER>:8443 untuk Setup Awal SuperAdmin."
+  SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  [[ -z "$SERVER_IP" ]] && SERVER_IP="<IP-SERVER>"
+  echo ""
+  echo "=========================================================="
+  echo "  NusaPanel berhasil terpasang dan aktif!"
+  echo "  URL Akses : http://${SERVER_IP}:8443"
+  if [[ "$INIT_OUT" == CREATED\ * ]]; then
+    GEN_USER=$(echo "$INIT_OUT" | awk '{print $2}')
+    GEN_PASS=$(echo "$INIT_OUT" | awk '{print $3}')
+    echo "  Username  : ${GEN_USER}"
+    echo "  Password  : ${GEN_PASS}"
+    echo "  Catatan   : Password dibuat otomatis unik untuk server ini."
+    echo "              Segera ganti password & pasang HTTPS/TLS."
+  else
+    echo "  Akun      : SuperAdmin sudah ada (gunakan login sebelumnya)."
+  fi
+  echo "=========================================================="
 else
   echo "[1/2] User, direktori, dan unit systemd NusaPanel sudah siap."
   echo "[2/2] Build binary ke /usr/local/bin/panel-agent & /usr/local/bin/panel-web, lalu jalankan:"

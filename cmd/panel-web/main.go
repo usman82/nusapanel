@@ -48,6 +48,25 @@ func main() {
 	}
 	defer store.Close()
 
+	if len(os.Args) > 1 && os.Args[1] == "init-admin" {
+		if cnt, err := store.CountUsers(); err == nil && cnt > 0 {
+			fmt.Println("ALREADY_INITIALIZED")
+			return
+		}
+		pass := generateStrongPassword(16)
+		hash, err := auth.HashPassword(pass)
+		if err != nil {
+			slog.Error("hash password failed", "err", err)
+			os.Exit(1)
+		}
+		if _, err := store.InitSuperAdmin("admin", "admin@localhost", hash); err != nil {
+			slog.Error("init superadmin failed", "err", err)
+			os.Exit(1)
+		}
+		fmt.Printf("CREATED admin %s\n", pass)
+		return
+	}
+
 	authMgr := auth.NewManager(store)
 	agentClient := ipc.NewClient(cfg.SocketPath)
 	mux := http.NewServeMux()
@@ -1651,4 +1670,13 @@ func verifyResetCode(email, code string) bool {
 	}
 	resetMu.Unlock()
 	return false
+}
+
+func generateStrongPassword(length int) string {
+	const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*"
+	b := make([]byte, length)
+	for i := range b {
+		b[i] = charset[randInt(int64(len(charset)))]
+	}
+	return string(b)
 }
