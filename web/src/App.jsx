@@ -203,6 +203,7 @@ export default function App() {
   const [phpExts, setPhpExts] = useState([])
   const [phpExtSearch, setPhpExtSearch] = useState('')
   const [phpExtMsg, setPhpExtMsg] = useState('')
+  const [panelUpdateInfo, setPanelUpdateInfo] = useState(null)
 
   // Login Security & Forgot Password
   const [showPass, setShowPass] = useState(false)
@@ -778,6 +779,7 @@ export default function App() {
 
   async function handleCheckPanelUpdate() {
     await withBusy('sys.checkUpdate', async () => {
+      setPanelUpdateInfo(null)
       setSvcMsg('Mengecek rilis terbaru NusaPanel di GitHub...')
       const res = await apiFetch('/api/v1/system/update-check')
       const data = await res.json()
@@ -786,10 +788,34 @@ export default function App() {
         return
       }
       if (data.has_update) {
-        setSvcMsg(`Update tersedia: ${data.latest_version} (saat ini v${data.current_version}) — ${data.release_url}`)
+        setPanelUpdateInfo(data)
+        setSvcMsg(`Update tersedia: ${data.latest_version} (saat ini v${data.current_version})`)
       } else {
         setSvcMsg(`NusaPanel v${data.current_version} (${data.repo}): ${data.message}`)
       }
+    })
+  }
+
+  async function handleApplyPanelUpdate() {
+    if (!panelUpdateInfo?.latest_version) return
+    await withBusy('sys.applyUpdate', async () => {
+      setSvcMsg(`Mengunduh & memverifikasi SHA-256 NusaPanel ${panelUpdateInfo.latest_version}...`)
+      const res = await apiFetch('/api/v1/system/update-apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: panelUpdateInfo.repo,
+          tag: panelUpdateInfo.latest_version,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setSvcMsg(data.error || 'Gagal memasang update NusaPanel')
+        return
+      }
+      setPanelUpdateInfo(null)
+      setSvcMsg(data.message || 'Update berhasil dipasang! Memuat ulang panel...')
+      setTimeout(() => window.location.reload(), 3500)
     })
   }
 
@@ -1937,7 +1963,21 @@ export default function App() {
                   <button onClick={handleCheckPanelUpdate} className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-800 font-medium text-xs">Cek Update NusaPanel</button>
                 </div>
               </div>
-              {svcMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{svcMsg}</div>}
+              {svcMsg && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">
+                  <span>{svcMsg}</span>
+                  {panelUpdateInfo?.has_update && (
+                    <button
+                      type="button"
+                      disabled={!!busyKey}
+                      onClick={handleApplyPanelUpdate}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+                    >
+                      {busyKey === 'sys.applyUpdate' ? 'Mengupdate...' : `Update Sekarang ke ${panelUpdateInfo.latest_version}`}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 {servicesList.map((svc) => (
                   <div key={svc.id} className="flex items-center justify-between rounded-xl bg-white/80 border border-slate-200/80 px-3.5 py-2.5">

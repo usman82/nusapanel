@@ -399,6 +399,32 @@ func main() {
 		})
 	}))
 
+	mux.HandleFunc("POST /api/v1/system/update-apply", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Repo string `json:"repo"`
+			Tag  string `json:"tag"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Tag) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "tag versi wajib diisi"})
+			return
+		}
+		repo := strings.TrimSpace(req.Repo)
+		if repo == "" {
+			repo = strings.TrimSpace(os.Getenv("NUSAPANEL_REPO"))
+		}
+		if repo == "" {
+			repo = "usman82/nusapanel"
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("system.self_update", map[string]any{"repo": repo, "tag": req.Tag}, &res, 2*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengunduh/memasang update NusaPanel", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "system.self_update", repo+"@"+req.Tag, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
 	mux.HandleFunc("GET /api/v1/users", authMgr.RequirePerm("user.create", func(w http.ResponseWriter, r *http.Request) {
 		users, err := store.ListUsers()
 		if err != nil {

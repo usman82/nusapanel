@@ -280,6 +280,21 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		b, _ := json.Marshal(map[string]any{"message": msg})
 		return ipc.Response{ID: req.ID, OK: true, Result: b}
 
+	case "system.self_update":
+		var p struct {
+			Repo string `json:"repo"`
+			Tag  string `json:"tag"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		msg, err := osdrv.SelfUpdatePanel(p.Repo, p.Tag)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
 	case "vhost.create":
 		var p ipc.CreateVhostParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
