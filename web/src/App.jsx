@@ -138,7 +138,9 @@ export default function App() {
   const [dbEngine, setDbEngine] = useState('mariadb')
   const [dbName, setDbName] = useState('')
   const [dbUser, setDbUser] = useState('')
+  const [dbUserTouched, setDbUserTouched] = useState(false)
   const [dbPass, setDbPass] = useState('')
+  const [showDbPass, setShowDbPass] = useState(false)
   const [dbRemoteHost, setDbRemoteHost] = useState('%')
   const [dbMsg, setDbMsg] = useState('')
 
@@ -404,7 +406,10 @@ export default function App() {
       loadPhpExtensions(phpCfgVer)
     }
     if (active === 'apps') loadApps()
-    if (active === 'databases') loadDatabases()
+    if (active === 'databases') {
+      loadDatabases()
+      if (!dbPass) setDbPass(genStrongDbPass())
+    }
     if (active === 'files') loadFiles()
     if (active === 'firewall') {
       loadFirewallRules()
@@ -893,6 +898,24 @@ export default function App() {
     })
   }
 
+  function genStrongDbPass() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*'
+    const arr = new Uint32Array(16)
+    window.crypto.getRandomValues(arr)
+    return Array.from(arr, (n) => chars[n % chars.length]).join('')
+  }
+
+  function handleDbNameChange(val) {
+    setDbName(val)
+    if (!dbUserTouched) {
+      const clean = val.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 28)
+      setDbUser(clean)
+    }
+    if (!dbPass) {
+      setDbPass(genStrongDbPass())
+    }
+  }
+
   // DB
   async function handleCreateDB(e) {
     e.preventDefault()
@@ -907,7 +930,8 @@ export default function App() {
       if (!res.ok) return setDbMsg(data.error || 'Gagal membuat database')
       setDbName('')
       setDbUser('')
-      setDbPass('')
+      setDbUserTouched(false)
+      setDbPass(genStrongDbPass())
       setDbMsg(`Database ${data.database.db_name} (${data.database.engine}) dibuat`)
       loadDatabases()
       loadInsights()
@@ -1939,14 +1963,80 @@ export default function App() {
                 </form>
 
                 <form onSubmit={(e) => handleUploadCustomSSL(e, sslTargetDomain)} className="glass-panel rounded-2xl p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-slate-800">Upload Sertifikat SSL Berbayar / Custom</h3>
+                  <h3 className="text-sm font-bold text-slate-800">Upload / Update Sertifikat SSL Berbayar (Premium / Custom)</h3>
                   <textarea rows={4} placeholder="Paste Certificate (.crt / .pem)" value={sslCertPEM} onChange={(e) => setSslCertPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
                   <textarea rows={4} placeholder="Paste Private Key (.key)" value={sslKeyPEM} onChange={(e) => setSslKeyPEM(e.target.value)} required className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
                   <textarea rows={3} placeholder="CA Bundle (Opsional)" value={sslCABundle} onChange={(e) => setSslCABundle(e.target.value)} className="glass-input w-full rounded-xl p-2.5 font-mono text-[11px]" />
-                  <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Simpan & Pasang Custom SSL</button>
+                  <button type="submit" className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Simpan & Update Premium / Custom SSL</button>
                 </form>
               </div>
             )}
+
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-800">Daftar Status SSL Website</h3>
+              {websites.length === 0 ? (
+                <p className="text-xs text-slate-500">Belum ada website terdaftar.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">Domain</th>
+                        <th className="py-2 pr-3 font-semibold">Engine</th>
+                        <th className="py-2 pr-3 font-semibold">Status SSL</th>
+                        <th className="py-2 pr-3 font-semibold">Tipe Sertifikat</th>
+                        <th className="py-2 font-semibold text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {websites.map((w) => {
+                        const isFree = w.ssl_enabled && w.ssl_provider === 'letsencrypt'
+                        const isPremium = w.ssl_enabled && w.ssl_provider === 'custom'
+                        return (
+                          <tr key={w.id}>
+                            <td className="py-2.5 pr-3 font-semibold text-slate-800">{w.domain}</td>
+                            <td className="py-2.5 pr-3 text-slate-600">{w.web_engine}</td>
+                            <td className="py-2.5 pr-3">
+                              {w.ssl_enabled ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">● Aktif</span>
+                              ) : (
+                                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500">○ Belum Aktif</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {isFree ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-700 font-medium">
+                                  Free Let's Encrypt{w.ssl_auto_renew ? ' (Auto-Renew)' : ''}
+                                </span>
+                              ) : isPremium ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">
+                                  Premium / Custom SSL
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSslTargetDomain(w.domain)
+                                  setSslMsg('')
+                                  window.scrollTo({ top: 0, behavior: 'smooth' })
+                                }}
+                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+                              >
+                                {w.ssl_enabled ? 'Update SSL / Premium' : 'Pasang SSL'}
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -2147,9 +2237,17 @@ export default function App() {
                   <option value="postgresql">PostgreSQL (+ Adminer)</option>
                   <option value="sqlite">SQLite (File DB + Adminer)</option>
                 </select>
-                <input type="text" placeholder="Nama DB" value={dbName} onChange={(e) => setDbName(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
-                <input type="text" placeholder="DB User" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required={dbEngine !== 'sqlite'} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
-                <input type="password" placeholder="DB Password" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required={dbEngine !== 'sqlite'} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="Nama DB" value={dbName} onChange={(e) => handleDbNameChange(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="DB User (auto)" value={dbUser} onChange={(e) => { setDbUser(e.target.value); setDbUserTouched(true) }} required={dbEngine !== 'sqlite'} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <div className="relative flex items-center">
+                  <input type={showDbPass ? 'text' : 'password'} placeholder="Strong Password (auto)" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required={dbEngine !== 'sqlite'} className="glass-input w-full rounded-xl px-3 py-2 pr-14 text-xs text-slate-800 font-mono" />
+                  <button type="button" onClick={() => setShowDbPass(!showDbPass)} className="absolute right-8 text-slate-400 hover:text-slate-700" title={showDbPass ? 'Sembunyikan password' : 'Intip password'}>
+                    {showDbPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                  <button type="button" onClick={() => setDbPass(genStrongDbPass())} className="absolute right-2.5 text-emerald-600 hover:text-emerald-700" title="Generate strong password">
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Database</button>
             </form>
