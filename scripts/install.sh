@@ -101,6 +101,10 @@ if [[ -x /usr/local/bin/panel-agent ]] && [[ -x /usr/local/bin/panel-web ]]; the
   INIT_OUT=$(su -s /bin/bash paneluser -c "PANEL_DATA_DIR=/opt/webpanel/data /usr/local/bin/panel-web init-admin" 2>/dev/null || true)
   systemctl daemon-reload
   systemctl enable --now panel-agent panel-web
+  if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
+    firewall-cmd --permanent --add-port=8443/tcp >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
   SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   [[ -z "$SERVER_IP" ]] && SERVER_IP="<IP-SERVER>"
   echo ""

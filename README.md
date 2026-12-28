@@ -46,9 +46,8 @@ Cocok untuk developer Laravel, WordPress, Node.js (WhatsApp Gateway / API), Go, 
 
 Saat ini NusaPanel mendukung penuh arsitektur **`amd64` (`x86_64`)** dan **`arm64` (`aarch64`)** pada:
 
-* **Ubuntu 22.04 LTS** (Jammy Jellyfish)
-* **Ubuntu 24.04 LTS** (Noble Numbat)
-* **AlmaLinux 9+** (RHEL 9 compatible)
+* **Ubuntu 22.04 LTS, 24.04 LTS, 26.04 LTS** *(dan versi Ubuntu ≥ 22.04)*
+* **AlmaLinux 9 & AlmaLinux 10** *(RHEL 9/10 compatible — auto-setup EPEL & Remi PHP Repo)*
 
 *Hak akses: `root` / `sudo` | RAM minimum: 512 MB (disarankan 1 GB+).*
 
@@ -69,13 +68,13 @@ curl -sSL https://raw.githubusercontent.com/NusaPanel/nusapanel/main/scripts/ins
 ### Cara 2: Build & Install Langsung dari Source (Selalu Berhasil)
 
 1. **Siapkan Git, Node.js, dan Go (minimal Go 1.24+):**
-   * **Ubuntu 22.04 / 24.04 LTS:**
+   * **Ubuntu 22.04 / 24.04 / 26.04 LTS:**
      ```bash
      sudo apt update && sudo apt install -y git curl tar nodejs npm
      curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -
      export PATH=$PATH:/usr/local/go/bin
      ```
-   * **AlmaLinux 9+:**
+   * **AlmaLinux 9 / 10:**
      ```bash
      sudo dnf install -y git curl tar nodejs npm
      curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -
