@@ -1497,6 +1497,10 @@ func main() {
 
 	adminerTarget, _ := url.Parse("http://127.0.0.1:18444")
 	adminerProxy := httputil.NewSingleHostReverseProxy(adminerTarget)
+	adminerProxy.ModifyResponse = func(resp *http.Response) error {
+		resp.Header.Set("X-Frame-Options", "SAMEORIGIN")
+		return nil
+	}
 	mux.HandleFunc("/adminer", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/adminer/", http.StatusMovedPermanently)
 	})
@@ -1539,9 +1543,14 @@ func main() {
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;")
+		if strings.HasPrefix(r.URL.Path, "/adminer") {
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self';")
+		} else {
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self';")
+		}
 		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}

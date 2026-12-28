@@ -143,6 +143,7 @@ export default function App() {
   const [showDbPass, setShowDbPass] = useState(false)
   const [dbRemoteHost, setDbRemoteHost] = useState('%')
   const [dbMsg, setDbMsg] = useState('')
+  const [showAdminer, setShowAdminer] = useState(false)
 
   // File Manager & FTP
   const [filePath, setFilePath] = useState('')
@@ -2257,9 +2258,9 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-slate-500">Host Remote:</span>
                   <input type="text" value={dbRemoteHost} onChange={(e) => setDbRemoteHost(e.target.value)} className="glass-input w-28 rounded-lg px-2 py-1 text-xs" />
-                  <a href="/adminer/" target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-sm transition">
-                    Buka Adminer (Import & Export SQL) ↗
-                  </a>
+                  <button type="button" onClick={() => setShowAdminer(!showAdminer)} className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-sm transition">
+                    {showAdminer ? 'Tutup Adminer' : 'Buka Adminer (Import & Export SQL)'}
+                  </button>
                 </div>
               </div>
               {dbList.length === 0 ? <p className="text-xs text-slate-500">Belum ada database.</p> : dbList.map((d) => (
@@ -2276,6 +2277,15 @@ export default function App() {
                 </div>
               ))}
             </div>
+            {showAdminer && (
+              <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-800">Adminer — Kelola Database, Import &amp; Export SQL</h3>
+                  <button type="button" onClick={() => setShowAdminer(false)} className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Tutup</button>
+                </div>
+                <iframe src="/adminer/" title="Adminer" className="w-full h-[680px] rounded-xl border border-slate-200 bg-white" />
+              </div>
+            )}
           </div>
         )}
 
