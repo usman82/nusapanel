@@ -1,0 +1,1300 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"webpanel/internal/auth"
+	"webpanel/internal/config"
+	"webpanel/internal/db"
+	"webpanel/internal/driver/filedrv"
+	"webpanel/internal/ipc"
+	"webpanel/internal/notify"
+	webui "webpanel/web"
+)
+
+var (
+	panelVersion      = "1.0.0"
+	githubRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
+)
+
+func main() {
+	cfg := config.Load()
+
+	store, err := db.Open(cfg.DataDir)
+	if err != nil {
+		slog.Error("init db failed", "err", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	authMgr := auth.NewManager(store)
+	agentClient := ipc.NewClient(cfg.SocketPath)
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "panel-web"})
+	})
+
+	mux.HandleFunc("GET /api/v1/setup/status", func(w http.ResponseWriter, r *http.Request) {
+		count, err := store.CountUsers()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"needs_setup": count == 0})
+	})
+
+	mux.HandleFunc("POST /api/v1/setup/init", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || ipc.ValidateUsername(req.Username) != nil || len(req.Password) < 8 || req.Email == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid username, email, and password (min 8 chars) required"})
+			return
+		}
+		hash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal error", err)
+			return
+		}
+		u, err := store.InitSuperAdmin(req.Username, req.Email, hash)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "setup already completed or invalid input"})
+			return
+		}
+		store.LogAudit(&u.ID, "setup.init", u.Username, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if !authMgr.AllowLoginAttempt(ip) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many login attempts, try again later"})
+			return
+		}
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u, err := store.GetUserByUsername(req.Username)
+		if err != nil {
+			auth.DummyCheckPassword(req.Password)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
+			return
+		}
+		if !auth.CheckPassword(u.PasswordHash, req.Password) || u.Status != "active" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
+			return
+		}
+		token, err := authMgr.CreateSession(u)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "session error", err)
+			return
+		}
+		isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "panel_session",
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   isHTTPS,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   86400,
+		})
+		store.LogAudit(&u.ID, "auth.login", u.Username, ip)
+		writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie("panel_session"); err == nil {
+			authMgr.DeleteSession(c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "panel_session", Value: "", Path: "/", MaxAge: -1})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/v1/auth/me", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"user": auth.UserFromContext(r.Context())})
+	}))
+
+	mux.HandleFunc("GET /api/v1/system/info", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var info ipc.SystemInfoResult
+		if err := agentClient.Call("system.info", nil, &info); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "agent unavailable", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+	}))
+
+	mux.HandleFunc("GET /api/v1/system/update-check", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+		if repo == "" {
+			repo = strings.TrimSpace(os.Getenv("NUSAPANEL_REPO"))
+		}
+		if repo == "" {
+			repo = "usman/nusapanel"
+		}
+		if !githubRepoPattern.MatchString(repo) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "format repo GitHub tidak valid (gunakan owner/repo)"})
+			return
+		}
+		apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, apiURL, nil)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version": panelVersion,
+				"repo":            repo,
+				"status":          "error",
+				"message":         "gagal menyiapkan permintaan cek update",
+			})
+			return
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "NusaPanel/"+panelVersion)
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version": panelVersion,
+				"repo":            repo,
+				"status":          "unreachable",
+				"message":         "tidak dapat menghubungi GitHub API saat ini",
+			})
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version": panelVersion,
+				"repo":            repo,
+				"status":          "no_release",
+				"has_update":      false,
+				"message":         "repo belum memiliki GitHub Release atau belum dipublikasikan",
+			})
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version": panelVersion,
+				"repo":            repo,
+				"status":          "error",
+				"message":         fmt.Sprintf("GitHub API mengembalikan status %d", resp.StatusCode),
+			})
+			return
+		}
+		var rel struct {
+			TagName     string `json:"tag_name"`
+			HTMLURL     string `json:"html_url"`
+			PublishedAt string `json:"published_at"`
+			Body        string `json:"body"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"current_version": panelVersion,
+				"repo":            repo,
+				"status":          "error",
+				"message":         "gagal membaca respons rilis GitHub",
+			})
+			return
+		}
+		latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+		current := strings.TrimPrefix(strings.TrimSpace(panelVersion), "v")
+		hasUpdate := latest != "" && latest != current
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version": panelVersion,
+			"latest_version":  rel.TagName,
+			"has_update":      hasUpdate,
+			"release_url":     rel.HTMLURL,
+			"published_at":    rel.PublishedAt,
+			"repo":            repo,
+			"status":          "ok",
+			"message":         map[bool]string{true: "Versi baru tersedia!", false: "NusaPanel sudah versi terbaru."}[hasUpdate],
+		})
+	}))
+
+	mux.HandleFunc("GET /api/v1/users", authMgr.RequirePerm("user.create", func(w http.ResponseWriter, r *http.Request) {
+		users, err := store.ListUsers()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	}))
+
+	mux.HandleFunc("POST /api/v1/users", authMgr.RequirePerm("user.create", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Email    string `json:"email"`
+			Password string `json:"password"`
+			Role     string `json:"role"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || ipc.ValidateUsername(req.Username) != nil || len(req.Password) < 8 || req.Email == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid username, email, and password (min 8 chars) required"})
+			return
+		}
+		if req.Role == "" {
+			req.Role = "user"
+		}
+		actor := auth.UserFromContext(r.Context())
+		// Prevent privilege escalation: only superadmin may create superadmin or reseller
+		if actor.Role != "superadmin" && req.Role != "user" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "only superadmin can assign privileged roles"})
+			return
+		}
+		if req.Role != "user" && req.Role != "reseller" && req.Role != "superadmin" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid role"})
+			return
+		}
+		hash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal error", err)
+			return
+		}
+		u, err := store.CreateUser(req.Username, req.Email, hash, req.Role)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "username or email already exists"})
+			return
+		}
+		store.LogAudit(&actor.ID, "user.create", u.Username, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+	}))
+
+	mux.HandleFunc("GET /api/v1/php/versions", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var res map[string]any
+		if err := agentClient.Call("php.versions", nil, &res); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "agent unavailable", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("GET /api/v1/php/config", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		ver := r.URL.Query().Get("version")
+		var res map[string]any
+		if err := agentClient.Call("php.config_get", map[string]any{"version": ver}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to load php config", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/php/config", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("php.config_set", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to save php config", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "php.config", fmt.Sprint(req["version"]), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/services", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var res map[string]any
+		if err := agentClient.Call("service.list", nil, &res); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "agent unavailable", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/services/control", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Service string `json:"service"`
+			Action  string `json:"action"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("service.control", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "service control failed", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "service.control", req.Service+":"+req.Action, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/modules/install", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Module string `json:"module"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Module == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "module required"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("module.install", req, &res, 5*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "module install failed", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "module.install", req.Module, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/system/upgrade", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("system.upgrade", nil, &res, 5*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "system upgrade failed", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "system.upgrade", "os", clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("GET /api/v1/websites", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		sites, err := store.ListWebsites(u.ID, isPrivileged(u))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"websites": sites})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain         string `json:"domain"`
+			Engine         string `json:"engine"`
+			RuntimeType    string `json:"runtime_type"`
+			RuntimeVersion string `json:"runtime_version"`
+			ProxyPort      int    `json:"proxy_port"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := ipc.ValidateDomain(req.Domain); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if req.Engine == "" {
+			req.Engine = "nginx"
+		}
+		if req.RuntimeType == "" {
+			req.RuntimeType = "php"
+		}
+		if req.RuntimeType == "php" && req.RuntimeVersion == "" {
+			req.RuntimeVersion = "8.3"
+		}
+		u := auth.UserFromContext(r.Context())
+		if existing, _ := store.GetWebsiteForUser(req.Domain, u.ID, true); existing != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "domain already registered"})
+			return
+		}
+		var agentRes map[string]any
+		err := agentClient.Call("vhost.create", ipc.CreateVhostParams{
+			Domain:         req.Domain,
+			User:           u.Username,
+			Engine:         req.Engine,
+			Runtime:        req.RuntimeType,
+			RuntimeVersion: req.RuntimeVersion,
+			ProxyPort:      req.ProxyPort,
+		}, &agentRes)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to provision website", err)
+			return
+		}
+		docRoot, _ := agentRes["doc_root"].(string)
+		site, err := store.CreateWebsite(u.ID, req.Domain, docRoot, req.Engine, req.RuntimeType, req.RuntimeVersion)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "failed to save website", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.create", req.Domain, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"website": site})
+	}))
+
+	mux.HandleFunc("DELETE /api/v1/websites", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain string `json:"domain"`
+			Engine string `json:"engine"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Domain == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "domain required"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website not found"})
+			return
+		}
+		if err := agentClient.Call("vhost.delete", map[string]any{"domain": site.Domain, "engine": site.WebEngine}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to remove vhost", err)
+			return
+		}
+		if err := store.DeleteWebsite(site.Domain); err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.delete", site.Domain, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites/status", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain string `json:"domain"`
+			Status string `json:"status"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || (req.Status != "active" && req.Status != "suspended") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid status"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if _, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u)); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website not found"})
+			return
+		}
+		if err := store.UpdateWebsiteStatus(req.Domain, req.Status); err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.status", req.Domain+":"+req.Status, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites/php", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain  string `json:"domain"`
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website not found"})
+			return
+		}
+		if err := agentClient.Call("vhost.create", ipc.CreateVhostParams{
+			Domain:         site.Domain,
+			User:           u.Username,
+			Engine:         site.WebEngine,
+			Runtime:        "php",
+			RuntimeVersion: req.Version,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to update php version", err)
+			return
+		}
+		_ = store.UpdateWebsitePHP(site.Domain, req.Version)
+		store.LogAudit(&u.ID, "website.php", site.Domain+":"+req.Version, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites/install-app", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AppID   string `json:"app_id"`
+			DocRoot string `json:"doc_root"`
+			GitURL  string `json:"git_url"`
+			Version string `json:"version"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		// Verify doc_root belongs to one of the user's websites (prevents arbitrary doc_root write)
+		sites, err := store.ListWebsites(u.ID, isPrivileged(u))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		var verifiedDocRoot string
+		for _, s := range sites {
+			if s.DocRoot == req.DocRoot {
+				verifiedDocRoot = s.DocRoot
+				break
+			}
+		}
+		if verifiedDocRoot == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "website doc_root not owned by user"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("site.app_install", map[string]any{
+			"app_id":   req.AppID,
+			"doc_root": verifiedDocRoot,
+			"git_url":  req.GitURL,
+			"version":  req.Version,
+		}, &res, 3*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "app installation failed", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.install_app", req.AppID+":"+verifiedDocRoot, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/ssl/letsencrypt", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain    string `json:"domain"`
+			Webroot   string `json:"webroot"`
+			Email     string `json:"email"`
+			AutoRenew bool   `json:"auto_renew"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website not found"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("ssl.issue", map[string]any{
+			"domain":     site.Domain,
+			"webroot":    site.DocRoot,
+			"email":      req.Email,
+			"auto_renew": req.AutoRenew,
+		}, &res, 2*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "ssl issue failed", err)
+			return
+		}
+		_ = store.UpdateWebsiteSSL(site.Domain, "letsencrypt", true, req.AutoRenew)
+		store.LogAudit(&u.ID, "ssl.letsencrypt", site.Domain, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/ssl/custom", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain   string `json:"domain"`
+			CertPEM  string `json:"cert_pem"`
+			KeyPEM   string `json:"key_pem"`
+			CABundle string `json:"ca_bundle"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website not found"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.Call("ssl.upload_custom", map[string]any{
+			"domain":    site.Domain,
+			"cert_pem":  req.CertPEM,
+			"key_pem":   req.KeyPEM,
+			"ca_bundle": req.CABundle,
+		}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "custom ssl failed", err)
+			return
+		}
+		_ = store.UpdateWebsiteSSL(site.Domain, "custom", true, false)
+		store.LogAudit(&u.ID, "ssl.custom", site.Domain, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("GET /api/v1/apps", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		apps, err := store.ListAppProcesses(u.ID, isPrivileged(u))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	}))
+
+	mux.HandleFunc("POST /api/v1/apps", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			WebsiteID int64  `json:"website_id"`
+			Name      string `json:"name"`
+			Runtime   string `json:"runtime"`
+			WorkDir   string `json:"work_dir"`
+			StartCmd  string `json:"start_cmd"`
+			Port      int    `json:"port"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if _, err := store.GetWebsiteByIDForUser(req.WebsiteID, u.ID, isPrivileged(u)); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "website not owned by user"})
+			return
+		}
+		baseWeb := filepath.Join("/home", u.Username, "web")
+		relWork := strings.TrimPrefix(filepath.Clean(req.WorkDir), baseWeb)
+		safeWorkDir, err := filedrv.SafeJoin(baseWeb, relWork)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "work_dir must be inside user web directory"})
+			return
+		}
+		var agentRes map[string]any
+		err = agentClient.Call("app.create", map[string]any{
+			"name":       req.Name,
+			"runtime":    req.Runtime,
+			"user":       u.Username,
+			"work_dir":   safeWorkDir,
+			"exec_start": req.StartCmd,
+			"port":       req.Port,
+		}, &agentRes)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to create app", err)
+			return
+		}
+		unit, _ := agentRes["unit"].(string)
+		app, err := store.CreateAppProcess(req.WebsiteID, req.Name, req.Runtime, safeWorkDir, req.StartCmd, req.Port, unit)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "failed to save app", err)
+			return
+		}
+		store.LogAudit(&u.ID, "app.create", req.Name, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"app": app})
+	}))
+
+	mux.HandleFunc("POST /api/v1/apps/control", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name   string `json:"name"`
+			Action string `json:"action"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if _, err := store.GetAppForUser(req.Name, u.ID, isPrivileged(u)); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "app not found"})
+			return
+		}
+		if err := agentClient.Call("app.control", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "app control failed", err)
+			return
+		}
+		store.LogAudit(&u.ID, "app.control", req.Name+":"+req.Action, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/databases", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		dbs, err := store.ListDatabaseRecords(u.ID, isPrivileged(u))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+	}))
+
+	mux.HandleFunc("POST /api/v1/databases", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Engine string `json:"engine"`
+			DBName string `json:"db_name"`
+			DBUser string `json:"db_user"`
+			DBPass string `json:"db_pass"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if req.Engine == "" {
+			req.Engine = "mariadb"
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("db.create", map[string]any{
+			"engine":   req.Engine,
+			"db_name":  req.DBName,
+			"db_user":  req.DBUser,
+			"db_pass":  req.DBPass,
+			"sys_user": u.Username,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "database creation failed", err)
+			return
+		}
+		rec, err := store.CreateDatabaseRecord(u.ID, req.DBName, req.DBUser, req.Engine)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "failed to record database", err)
+			return
+		}
+		store.LogAudit(&u.ID, "db.create", req.DBName, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"database": rec})
+	}))
+
+	mux.HandleFunc("POST /api/v1/databases/remote", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Engine      string `json:"engine"`
+			DBName      string `json:"db_name"`
+			DBUser      string `json:"db_user"`
+			DBPass      string `json:"db_pass"`
+			AllowedHost string `json:"allowed_host"`
+			Enable      bool   `json:"enable"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetDatabaseForUser(req.DBName, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "database not found"})
+			return
+		}
+		if err := agentClient.Call("db.remote", map[string]any{
+			"engine":       rec.Engine,
+			"db_name":      rec.DBName,
+			"db_user":      rec.DBUser,
+			"db_pass":      req.DBPass,
+			"allowed_host": req.AllowedHost,
+			"enable":       req.Enable,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to update remote access", err)
+			return
+		}
+		_ = store.UpdateDatabaseRemote(rec.DBName, req.Enable, req.AllowedHost)
+		store.LogAudit(&u.ID, "db.remote", rec.DBName, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/firewall/rules", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		rules, err := store.ListFirewallRules()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+	}))
+
+	mux.HandleFunc("DELETE /api/v1/firewall/rules", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.ID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid rule id required"})
+			return
+		}
+		if err := store.DeleteFirewallRule(req.ID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.delete_rule", fmt.Sprintf("%d", req.ID), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/port", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend   string `json:"backend"`
+			Port      int    `json:"port"`
+			PortRange string `json:"port_range"`
+			Proto     string `json:"proto"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if req.PortRange == "" && req.Port > 0 {
+			req.PortRange = fmt.Sprintf("%d", req.Port)
+		}
+		if err := agentClient.Call("fw.allow_port", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "firewall rule failed", err)
+			return
+		}
+		_ = store.UpsertFirewallRule(req.Backend, "port", fmt.Sprintf("%s/%s", req.PortRange, req.Proto), "allow")
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.allow_port", req.PortRange+"/"+req.Proto, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/deny-port", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend   string `json:"backend"`
+			PortRange string `json:"port_range"`
+			Proto     string `json:"proto"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.PortRange == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "port_range required"})
+			return
+		}
+		if err := agentClient.Call("fw.deny_port", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "firewall rule failed", err)
+			return
+		}
+		_ = store.UpsertFirewallRule(req.Backend, "port", fmt.Sprintf("%s/%s", req.PortRange, req.Proto), "deny")
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.deny_port", req.PortRange+"/"+req.Proto, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/whitelist", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("fw.whitelist_ip", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "firewall whitelist failed", err)
+			return
+		}
+		_ = store.UpsertFirewallRule(req.Backend, "ip_block", req.IP, "allow")
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.whitelist", req.IP, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/block", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("fw.block_ip", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "firewall block failed", err)
+			return
+		}
+		_ = store.UpsertFirewallRule(req.Backend, "ip_block", req.IP, "deny")
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.block", req.IP, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/defaults", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend string `json:"backend"`
+			Profile string `json:"profile"`
+			AdminIP string `json:"admin_ip"`
+		}
+		_ = decodeJSON(w, r, &req)
+		if req.Profile == "" {
+			req.Profile = "standard"
+		}
+		if err := agentClient.Call("fw.apply_defaults", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "firewall defaults failed", err)
+			return
+		}
+		allowList := []string{"22/tcp", "80/tcp", "443/tcp", "8443/tcp", "21/tcp"}
+		denyList := []string{"3306/tcp", "5432/tcp", "6379/tcp"}
+		if req.Profile == "powerful" {
+			allowList = []string{"80/tcp", "443/tcp", "22/tcp", "8443/tcp"}
+			denyList = []string{"21/tcp", "53/tcp", "53/udp", "3306/tcp", "5432/tcp", "6379/tcp", "27017/tcp", "11211/tcp"}
+			if req.AdminIP != "" {
+				_ = store.UpsertFirewallRule(req.Backend, "ip_block", req.AdminIP, "allow")
+			}
+		}
+		for _, target := range allowList {
+			_ = store.UpsertFirewallRule(req.Backend, "port", target, "allow")
+		}
+		for _, target := range denyList {
+			_ = store.UpsertFirewallRule(req.Backend, "port", target, "deny")
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.defaults", req.Profile, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": req.Profile})
+	}))
+
+	mux.HandleFunc("POST /api/v1/dns/zones", authMgr.RequirePerm("dns.manage", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain     string `json:"domain"`
+			Nameserver string `json:"nameserver"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("dns.create_zone", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "dns zone creation failed", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "dns.create_zone", req.Domain, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/dns/records", authMgr.RequirePerm("dns.manage", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain  string `json:"domain"`
+			Name    string `json:"name"`
+			Type    string `json:"type"`
+			TTL     int    `json:"ttl"`
+			Content string `json:"content"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := agentClient.Call("dns.add_record", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "dns record failed", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "dns.add_record", req.Domain+":"+req.Type, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/files", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		var res map[string]any
+		if err := agentClient.Call("file.list", map[string]any{"user": u.Username, "rel_path": r.URL.Query().Get("path")}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to list directory", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("GET /api/v1/files/read", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		var res map[string]any
+		if err := agentClient.Call("file.read", map[string]any{"user": u.Username, "rel_path": r.URL.Query().Get("path")}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to read file", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/write", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RelPath string `json:"rel_path"`
+			Content string `json:"content"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.write", map[string]any{"user": u.Username, "rel_path": req.RelPath, "content": req.Content}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to write file", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/mkdir", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RelPath string `json:"rel_path"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.RelPath == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "rel_path required"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.mkdir", map[string]any{"user": u.Username, "rel_path": req.RelPath}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to create directory", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/upload", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 33<<20)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart form"})
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file required"})
+			return
+		}
+		defer file.Close()
+		b, err := io.ReadAll(io.LimitReader(file, 32<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "failed to read upload", err)
+			return
+		}
+		relPath := filepath.Join(r.FormValue("dir"), filepath.Base(hdr.Filename))
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.write", map[string]any{"user": u.Username, "rel_path": relPath, "content": string(b)}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "upload failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": relPath})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/delete", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RelPath string `json:"rel_path"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.delete", map[string]any{"user": u.Username, "rel_path": req.RelPath}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "delete failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/rename", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SrcRel string `json:"src_rel"`
+			DstRel string `json:"dst_rel"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.rename", map[string]any{"user": u.Username, "src_rel": req.SrcRel, "dst_rel": req.DstRel}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "rename failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/copy", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SrcRel string `json:"src_rel"`
+			DstRel string `json:"dst_rel"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.copy", map[string]any{"user": u.Username, "src_rel": req.SrcRel, "dst_rel": req.DstRel}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "copy failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/chmod", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RelPath string `json:"rel_path"`
+			Mode    string `json:"mode"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.chmod", map[string]any{"user": u.Username, "rel_path": req.RelPath, "mode": req.Mode}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "chmod failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/compress", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RelPath string `json:"rel_path"`
+			ZipRel  string `json:"zip_rel"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.compress", map[string]any{"user": u.Username, "rel_path": req.RelPath, "zip_rel": req.ZipRel}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "compress failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/files/extract", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ZipRel  string `json:"zip_rel"`
+			DestRel string `json:"dest_rel"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if err := agentClient.Call("file.extract", map[string]any{"user": u.Username, "zip_rel": req.ZipRel, "dest_rel": req.DestRel}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "extract failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/ftp/users", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			FTPUser  string `json:"ftp_user"`
+			SubDir   string `json:"sub_dir"`
+			Password string `json:"password"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		baseWeb := filepath.Join("/home", u.Username, "web")
+		homeDir, err := filedrv.SafeJoin(baseWeb, req.SubDir)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid sub_dir"})
+			return
+		}
+		if err := agentClient.Call("ftp.create", map[string]any{
+			"ftp_user": req.FTPUser,
+			"sys_user": u.Username,
+			"home_dir": homeDir,
+			"password": req.Password,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "ftp user creation failed", err)
+			return
+		}
+		store.LogAudit(&u.ID, "ftp.create", req.FTPUser, clientIP(r))
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "home_dir": homeDir})
+	}))
+
+	mux.HandleFunc("GET /api/v1/notify/smtp", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := store.GetSetting("smtp_config")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		if raw == "" {
+			writeJSON(w, http.StatusOK, notify.SMTPConfig{Port: 587})
+			return
+		}
+		var cfgSMTP notify.SMTPConfig
+		_ = json.Unmarshal([]byte(raw), &cfgSMTP)
+		cfgSMTP.Password = ""
+		writeJSON(w, http.StatusOK, cfgSMTP)
+	}))
+
+	mux.HandleFunc("POST /api/v1/notify/smtp", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var cfgSMTP notify.SMTPConfig
+		if err := decodeJSON(w, r, &cfgSMTP); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := cfgSMTP.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		b, _ := json.Marshal(cfgSMTP)
+		if err := store.SetSetting("smtp_config", string(b)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "smtp.save", cfgSMTP.Host, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/notify/test", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			To string `json:"to"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.To == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "recipient email required"})
+			return
+		}
+		raw, _ := store.GetSetting("smtp_config")
+		var cfgSMTP notify.SMTPConfig
+		_ = json.Unmarshal([]byte(raw), &cfgSMTP)
+		if err := notify.SendEmail(cfgSMTP, req.To, "Web Panel Notification Test", "Halo! Notifikasi SMTP dari Web Panel berhasil terhubung."); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to send test email", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/insights", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		ins, _ := store.Insights()
+		writeJSON(w, http.StatusOK, ins)
+	}))
+
+	mux.Handle("/", webui.Handler())
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           securityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		slog.Info("panel-web listening", "addr", cfg.ListenAddr, "socket", cfg.SocketPath)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("http server error", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeErr(w http.ResponseWriter, status int, publicMsg string, err error) {
+	slog.Error(publicMsg, "err", err)
+	writeJSON(w, status, map[string]any{"error": publicMsg})
+}
+
+func isPrivileged(u *db.User) bool {
+	return u.Role == "superadmin"
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}

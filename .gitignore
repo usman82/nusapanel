@@ -1,6 +1,6 @@
 # Go binaries & test artifacts
-panel-web
-panel-agent
+/panel-web
+/panel-agent
 *.exe
 *.test
 data/
