@@ -313,6 +313,57 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("GET /api/v1/php/extensions", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		ver := r.URL.Query().Get("version")
+		if ver == "" {
+			ver = "8.3"
+		}
+		var res map[string]any
+		if err := agentClient.Call("php.ext_list", map[string]any{"version": ver}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to list php extensions", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/php/extensions/install", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Version string `json:"version"`
+			Ext     string `json:"ext"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Version == "" || req.Ext == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "version and ext required"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("php.ext_install", req, &res, 3*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to install php extension", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "php.ext_install", req.Version+":"+req.Ext, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/php/extensions/remove", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Version string `json:"version"`
+			Ext     string `json:"ext"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Version == "" || req.Ext == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "version and ext required"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("php.ext_remove", req, &res, 3*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to remove php extension", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "php.ext_remove", req.Version+":"+req.Ext, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
 	mux.HandleFunc("GET /api/v1/services", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var res map[string]any
 		if err := agentClient.Call("service.list", nil, &res); err != nil {

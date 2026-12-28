@@ -130,6 +130,62 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		_ = r.phpMgr.Reload(cfg.Version)
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "php.ext_list":
+		var p struct {
+			Version string `json:"version"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Version == "" {
+			p.Version = "8.3"
+		}
+		if !phpdrv.IsValidVersion(p.Version) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported php version"}
+		}
+		exts, err := osdrv.ListPHPExtensions(r.osInfo.ID, p.Version)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{"version": p.Version, "extensions": exts})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "php.ext_install":
+		var p struct {
+			Version string `json:"version"`
+			Ext     string `json:"ext"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if !phpdrv.IsValidVersion(p.Version) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported php version"}
+		}
+		msg, err := osdrv.InstallPHPExtension(r.osInfo.ID, p.Version, p.Ext)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		_ = r.phpMgr.Reload(p.Version)
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "php.ext_remove":
+		var p struct {
+			Version string `json:"version"`
+			Ext     string `json:"ext"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if !phpdrv.IsValidVersion(p.Version) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "unsupported php version"}
+		}
+		msg, err := osdrv.RemovePHPExtension(r.osInfo.ID, p.Version, p.Ext)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		_ = r.phpMgr.Reload(p.Version)
+		b, _ := json.Marshal(map[string]any{"message": msg})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
 	case "service.list":
 		type svcInfo struct {
 			ID        string `json:"id"`

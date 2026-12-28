@@ -187,6 +187,11 @@ export default function App() {
   const [wizardLogs, setWizardLogs] = useState([])
   const [busyKey, setBusyKey] = useState('')
 
+  // PHP Extensions
+  const [phpExts, setPhpExts] = useState([])
+  const [phpExtSearch, setPhpExtSearch] = useState('')
+  const [phpExtMsg, setPhpExtMsg] = useState('')
+
   async function apiFetch(url, options) {
     const res = await fetch(url, options)
     if (res.status === 401) setUser(null)
@@ -287,6 +292,13 @@ export default function App() {
       setPhpVars(String(d.max_input_vars || 3000))
     }
   }
+  async function loadPhpExtensions(ver = phpCfgVer) {
+    const res = await apiFetch(`/api/v1/php/extensions?version=${encodeURIComponent(ver)}`)
+    if (res.ok) {
+      const d = await res.json()
+      setPhpExts(d.extensions || [])
+    }
+  }
   async function loadApps() {
     const res = await apiFetch('/api/v1/apps')
     if (res.ok) setAppsList((await res.json()).apps || [])
@@ -335,6 +347,7 @@ export default function App() {
       loadPhpVersions()
       loadServices()
       loadPhpConfig(phpCfgVer)
+      loadPhpExtensions(phpCfgVer)
     }
     if (active === 'apps') loadApps()
     if (active === 'databases') loadDatabases()
@@ -622,6 +635,21 @@ export default function App() {
       })
       const data = await res.json()
       setPhpMsg(res.ok ? `Konfigurasi PHP ${phpCfgVer} tersimpan & PHP-FPM di-reload` : data.error || 'Gagal simpan config PHP')
+    })
+  }
+
+  async function handleTogglePhpExt(ext, installed) {
+    await withBusy(`php.ext.${ext}`, async () => {
+      setPhpExtMsg('')
+      const endpoint = installed ? '/api/v1/php/extensions/remove' : '/api/v1/php/extensions/install'
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: phpCfgVer, ext }),
+      })
+      const data = await res.json()
+      setPhpExtMsg(res.ok ? (data.message || `Ekstensi ${ext} diperbarui`) : (data.error || `Gagal ubah ekstensi ${ext}`))
+      await loadPhpExtensions(phpCfgVer)
     })
   }
 
@@ -1662,7 +1690,7 @@ export default function App() {
                       Install PHP {phpCfgVer}
                     </button>
                   )}
-                  <select value={phpCfgVer} onChange={(e) => { setPhpCfgVer(e.target.value); loadPhpConfig(e.target.value) }} className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800">
+                  <select value={phpCfgVer} onChange={(e) => { setPhpCfgVer(e.target.value); loadPhpConfig(e.target.value); loadPhpExtensions(e.target.value) }} className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800">
                     <option value="8.2">PHP 8.2</option>
                     <option value="8.3">PHP 8.3</option>
                     <option value="8.4">PHP 8.4</option>
@@ -1695,6 +1723,57 @@ export default function App() {
               </div>
               <button type="submit" className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2">Simpan & Reload PHP {phpCfgVer}</button>
             </form>
+
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Ekstensi PHP {phpCfgVer} (Grafik, PDF, Cetak, Cache & Integrasi)</h2>
+                  <p className="text-[11px] text-slate-500">Ekstensi inti (gd, imagick, intl, bcmath, opcache, exif, soap) otomatis terpasang saat instalasi PHP baru; kelola ekstensi tambahan di sini.</p>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Cari ekstensi (mis. gd, imagick, redis)..."
+                  value={phpExtSearch}
+                  onChange={(e) => setPhpExtSearch(e.target.value)}
+                  className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800 w-64"
+                />
+              </div>
+              {phpExtMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{phpExtMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                {phpExts
+                  .filter((ex) => {
+                    const q = phpExtSearch.trim().toLowerCase()
+                    if (!q) return true
+                    return ex.name.toLowerCase().includes(q) || ex.category.toLowerCase().includes(q) || ex.description.toLowerCase().includes(q)
+                  })
+                  .map((ex) => (
+                    <div key={ex.name} className="flex items-center justify-between gap-3 rounded-xl bg-white/80 border border-slate-200/80 px-3.5 py-2.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-slate-800">{ex.name}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600">{ex.category}</span>
+                          <span className={`text-[10px] font-semibold ${ex.installed ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            {ex.installed ? '● Installed' : '○ Not Installed'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{ex.description}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!!busyKey}
+                        onClick={() => handleTogglePhpExt(ex.name, ex.installed)}
+                        className={`shrink-0 px-3 py-1.5 rounded-lg font-semibold text-xs transition ${
+                          ex.installed
+                            ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        }`}
+                      >
+                        {busyKey === `php.ext.${ex.name}` ? 'Proses...' : (ex.installed ? 'Uninstall' : 'Install')}
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
           </div>
         )}
 
