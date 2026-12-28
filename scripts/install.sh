@@ -25,6 +25,9 @@ case "${ID:-}" in
       echo "Error: AlmaLinux minimal versi 9."
       exit 1
     fi
+    if command -v setsebool >/dev/null 2>&1; then
+      setsebool -P httpd_read_user_content 1 httpd_can_network_connect 1 httpd_unified 1 >/dev/null 2>&1 || true
+    fi
     ;;
   ubuntu)
     if [[ "${VERSION_ID:-}" < "22.04" ]]; then

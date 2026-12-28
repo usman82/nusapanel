@@ -311,6 +311,9 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err := os.MkdirAll(docRoot, 0o755); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("mkdir docroot: %v", err)}
 		}
+		if r.osInfo.ID == "almalinux" {
+			_, _ = exec.Command("chcon", "-R", "-t", "httpd_sys_rw_content_t", filepath.Join("/home", p.User, "web")).CombinedOutput()
+		}
 
 		spec := webdrv.VhostSpec{
 			Domain:         p.Domain,
