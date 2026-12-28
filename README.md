@@ -60,7 +60,7 @@ Saat ini NusaPanel mendukung penuh arsitektur **`amd64` (`x86_64`)** dan **`arm6
 Login ke VPS via SSH sebagai `root` (atau `sudo -i`), lalu jalankan:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/NusaPanel/nusapanel/main/scripts/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/install.sh | sudo bash
 ```
 
 *(Catatan: Cara 1 membutuhkan aset binary di halaman **GitHub Releases** — otomatis dibuat oleh GitHub Actions setiap kali Anda membuat tag rilis `v1.0.0`, dst.)*
@@ -83,7 +83,7 @@ curl -sSL https://raw.githubusercontent.com/NusaPanel/nusapanel/main/scripts/ins
 
 2. **Clone Repositori Resmi NusaPanel:**
    ```bash
-   git clone https://github.com/NusaPanel/nusapanel.git
+   git clone https://github.com/usman82/nusapanel.git
    cd nusapanel
    ```
 
