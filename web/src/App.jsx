@@ -939,6 +939,21 @@ export default function App() {
     })
   }
 
+  async function handleDeleteDB(db) {
+    if (!confirm(`Hapus permanen database ${db.db_name} (${db.engine}) beserta user ${db.db_user}?`)) return
+    await withBusy(`db.del.${db.db_name}`, async () => {
+      const res = await apiFetch('/api/v1/databases', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ db_name: db.db_name }),
+      })
+      const data = await res.json()
+      setDbMsg(res.ok ? `Database ${db.db_name} berhasil dihapus` : (data.error || 'Gagal menghapus database'))
+      loadDatabases()
+      loadInsights()
+    })
+  }
+
   async function handleToggleDbRemote(db, enable) {
     await withBusy(`db.remote.${db.db_name}`, async () => {
       const res = await apiFetch('/api/v1/databases/remote', {
@@ -2273,6 +2288,7 @@ export default function App() {
                     ) : (
                       <button onClick={() => handleToggleDbRemote(d, true)} className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">Buka Remote</button>
                     ))}
+                    <button onClick={() => handleDeleteDB(d)} disabled={!!busyKey} className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold">Hapus</button>
                   </div>
                 </div>
               ))}

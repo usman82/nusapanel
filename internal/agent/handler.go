@@ -638,6 +638,36 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "db.delete":
+		var p struct {
+			Engine  string `json:"engine"`
+			DBName  string `json:"db_name"`
+			DBUser  string `json:"db_user"`
+			SysUser string `json:"sys_user"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		spec := dbdrv.DBSpec{
+			Engine:  dbdrv.Engine(p.Engine),
+			DBName:  p.DBName,
+			DBUser:  p.DBUser,
+			SysUser: p.SysUser,
+		}
+		var drv dbdrv.DatabaseDriver
+		switch spec.Engine {
+		case dbdrv.EnginePostgreSQL:
+			drv = r.pg
+		case dbdrv.EngineSQLite:
+			drv = r.sqliteU
+		default:
+			drv = r.maria
+		}
+		if err := drv.Drop(spec); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	case "db.remote":
 		var p struct {
 			Engine      string `json:"engine"`

@@ -444,6 +444,15 @@ func (s *Store) GetDatabaseForUser(dbName string, userID int64, isAdmin bool) (*
 	return &d, nil
 }
 
+func (s *Store) DeleteDatabaseRecord(dbName string, userID int64, isAdmin bool) error {
+	if isAdmin {
+		_, err := s.db.Exec(`DELETE FROM databases WHERE db_name = ?`, dbName)
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM databases WHERE db_name = ? AND user_id = ?`, dbName, userID)
+	return err
+}
+
 func (s *Store) ListDatabaseRecords(userID int64, isAdmin bool) ([]DatabaseRecord, error) {
 	q := `SELECT id, user_id, db_name, db_user, engine, remote_enabled, remote_host, created_at FROM databases`
 	var rows *sql.Rows

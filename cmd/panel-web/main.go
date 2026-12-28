@@ -1006,6 +1006,37 @@ func main() {
 		writeJSON(w, http.StatusCreated, map[string]any{"database": rec})
 	}))
 
+	mux.HandleFunc("DELETE /api/v1/databases", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DBName string `json:"db_name"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.DBName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "db_name required"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetDatabaseForUser(req.DBName, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "database not found"})
+			return
+		}
+		if err := agentClient.Call("db.delete", map[string]any{
+			"engine":   rec.Engine,
+			"db_name":  rec.DBName,
+			"db_user":  rec.DBUser,
+			"sys_user": u.Username,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "failed to drop database", err)
+			return
+		}
+		if err := store.DeleteDatabaseRecord(rec.DBName, u.ID, isPrivileged(u)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to delete database record", err)
+			return
+		}
+		store.LogAudit(&u.ID, "db.delete", rec.DBName, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("POST /api/v1/databases/remote", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Engine      string `json:"engine"`
