@@ -100,7 +100,7 @@ func main() {
 			resp["question"] = question
 		}
 		writeJSON(w, http.StatusOK, resp)
-	}))
+	})
 
 	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
