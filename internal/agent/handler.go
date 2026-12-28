@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -338,6 +340,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			_ = drv.DeleteVhost(p.Domain)
 			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("vhost config test failed (rolled back): %v", err)}
 		}
+		ensureDefaultIndex(docRoot, p.Domain, string(drv.Name()))
 		_ = drv.Reload()
 
 		b, _ := json.Marshal(map[string]any{
@@ -937,4 +940,148 @@ func readUptime() uint64 {
 	}
 	f, _ := strconv.ParseFloat(fields[0], 64)
 	return uint64(f)
+}
+
+var defaultIndexTmpl = template.Must(template.New("index").Parse(`<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{.Domain}} — Didukung oleh NusaPanel</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a;
+      background-color: #f4f7f4;
+      background-image:
+        radial-gradient(circle at 15% 20%, rgba(16, 185, 129, 0.14), transparent 45%),
+        radial-gradient(circle at 85% 80%, rgba(245, 158, 11, 0.12), transparent 45%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cg fill='none' stroke='%230f766e' stroke-opacity='0.09' stroke-width='1.2'%3E%3Cellipse cx='40' cy='20' rx='14' ry='20'/%3E%3Cellipse cx='40' cy='60' rx='14' ry='20'/%3E%3Cellipse cx='20' cy='40' rx='20' ry='14'/%3E%3Cellipse cx='60' cy='40' rx='20' ry='14'/%3E%3Ccircle cx='40' cy='40' r='5' fill='%23d97706' fill-opacity='0.08'/%3E%3Ccircle cx='0' cy='0' r='6'/%3E%3Ccircle cx='80' cy='0' r='6'/%3E%3Ccircle cx='0' cy='80' r='6'/%3E%3Ccircle cx='80' cy='80' r='6'/%3E%3C/g%3E%3C/svg%3E");
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.9);
+      border-radius: 28px;
+      box-shadow: 0 24px 60px rgba(6, 95, 70, 0.12);
+      padding: 36px 32px;
+      text-align: center;
+    }
+    .logo { width: 72px; height: 72px; margin: 0 auto 18px; display: block; filter: drop-shadow(0 8px 16px rgba(16,185,129,0.2)); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #065f46;
+      background: #d1fae5;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: #0f172a; margin-bottom: 8px; word-break: break-word; }
+    .sub { font-size: 14px; color: #475569; line-height: 1.6; margin-bottom: 22px; }
+    .notice {
+      text-align: left;
+      background: rgba(254, 243, 199, 0.55);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 16px;
+      padding: 14px 16px;
+      font-size: 13px;
+      color: #78350f;
+      line-height: 1.55;
+      margin-bottom: 20px;
+    }
+    .notice code {
+      background: rgba(255, 255, 255, 0.85);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #92400e;
+    }
+    .meta {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: #64748b;
+    }
+    .meta span {
+      background: rgba(241, 245, 249, 0.9);
+      padding: 5px 11px;
+      border-radius: 10px;
+    }
+    .footer { margin-top: 22px; font-size: 12px; color: #64748b; }
+    .footer a { color: #059669; font-weight: 600; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+      <defs>
+        <linearGradient id="nusaBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#10b981" />
+          <stop offset="55%" stop-color="#0d9488" />
+          <stop offset="100%" stop-color="#065f46" />
+        </linearGradient>
+        <linearGradient id="wayangGold" x1="20" y1="10" x2="46" y2="54" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#fef3c7" />
+          <stop offset="100%" stop-color="#fcd34d" />
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="16" fill="url(#nusaBg)" />
+      <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#ffffff" stroke-opacity="0.25" stroke-width="1" />
+      <path d="M32 9C21 17 15 28 15 41C15 48 22 53 32 53C42 53 49 48 49 41C49 28 43 17 32 9Z" fill="#042f2e" fill-opacity="0.25" stroke="#a7f3d0" stroke-opacity="0.35" stroke-width="1.2" />
+      <path d="M23 51C23 47 24.5 44 27 42.5C24.5 41.5 23 39.5 23.5 37C21 36.5 19.5 34.5 20 31.5C18.5 30 18.5 27.5 20.5 25.5C19 22 20.5 17 25 15C27.5 13.8 29.5 12 30.5 10.5C32.5 12.5 34 15.5 33.5 18.5C36.5 17.5 39.5 18.5 41.5 20.5C43.5 22.5 44 25.5 43.2 28C45.5 29.2 47.2 31 48.5 32.2C47.5 33.5 45.8 34.2 44.2 34.3C44.5 35.6 44.2 36.8 43.2 37.6C43.8 38.6 43.4 39.8 42.2 40.3C41.8 41.8 40.2 42.8 38.2 43C39.8 44.8 41 47.5 41 51H23Z" fill="#ffffff" />
+      <path d="M24.5 23.5C23 20.5 24 16.8 27.5 15.2C29.5 14.3 31 13 31.5 12C32.3 13.8 32 16 30.8 17.8C33.8 17.5 37.2 18.6 39.5 21C35 20.5 29.5 21.5 24.5 23.5Z" fill="url(#wayangGold)" />
+      <path d="M35.5 27.5C37.2 26.8 39 27.1 40.5 28" stroke="#065f46" stroke-width="1.5" stroke-linecap="round" />
+      <path d="M36 29.8C37.5 29.3 39 29.6 40.2 30.3" stroke="#065f46" stroke-width="1.3" stroke-linecap="round" />
+      <path d="M26.5 46.5C29.5 48.2 34.5 48.2 37.5 46.5" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+    <div class="badge">● Website Aktif</div>
+    <h1>{{.Domain}}</h1>
+    <p class="sub">Website ini sudah aktif dan didukung oleh <strong>NusaPanel</strong> — Web Control Panel ringan karya anak Indonesia.</p>
+    <div class="notice">
+      <strong>Langkah Berikutnya:</strong><br />
+      Silakan <strong>hapus atau timpa file <code>index.html</code> ini</strong> melalui <strong>File Manager</strong> atau <strong>FTP</strong> di folder <code>public_html</code> sebelum mengupload file project Anda (WordPress, Laravel, HTML, dll.).
+    </div>
+    <div class="meta">
+      <span>Engine: <strong>{{.Engine}}</strong></span>
+      <span>Folder: <strong>public_html</strong></span>
+    </div>
+    <div class="footer">
+      Powered by <a href="https://github.com/usman82/nusapanel" target="_blank" rel="noreferrer">NusaPanel</a> • Nusantara Open Source
+    </div>
+  </main>
+</body>
+</html>
+`))
+
+func ensureDefaultIndex(docRoot, domain, engine string) {
+	for _, name := range []string{"index.html", "index.php"} {
+		if _, err := os.Stat(filepath.Join(docRoot, name)); err == nil {
+			return
+		}
+	}
+	var buf bytes.Buffer
+	if err := defaultIndexTmpl.Execute(&buf, struct {
+		Domain string
+		Engine string
+	}{Domain: domain, Engine: engine}); err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(docRoot, "index.html"), buf.Bytes(), 0o644)
 }
