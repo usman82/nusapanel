@@ -1,49 +1,75 @@
-# NusaPanel
+<p align="center">
+  <img src="web/public/logo.svg" width="84" alt="NusaPanel Logo" />
+</p>
 
-**NusaPanel** adalah web hosting & server control panel open-source yang ringan, cepat, dan aman dengan arsitektur **Privilege Separation (`panel-web` + `panel-agent`)** berbasis **Go** dan **React (Apple Glass UI)**.
+<h1 align="center">NusaPanel</h1>
 
----
-
-## Fitur Utama
-
-* **Multi-Web Engine:** Mendukung **Nginx** dan **Apache** (pilih per website, lengkap dengan *Switch Engine* otomatis).
-* **PHP Management (Min PHP 8.2+):** Mendukung PHP `8.2`, `8.3`, `8.4` dengan PHP-FPM Pool terisolasi + Web GUI editor `php.ini` (`memory_limit`, `upload_max_filesize`, `post_max_size`, `max_execution_time`, `max_input_vars`).
-* **App Runtimes (Node.js, Go, Rust):** Menjalankan daemon aplikasi (seperti WhatsApp Gateway, API Go/Rust, SSR) via `systemd` + Reverse Proxy WebSocket.
-* **Multi-DB & Adminer:** Mendukung **MariaDB**, **PostgreSQL**, dan **SQLite** dengan fitur **Buka/Tutup Remote Access** + **Adminer** (Import/Export SQL ringan).
-* **File Manager & Pure-FTPd:** Upload multi-file *drag-and-drop*, edit kode, compress/extract ZIP aman (*anti Zip-Slip*), `chmod`, rename/copy/move, dan manajemen akun FTP.
-* **Keamanan & Firewall:** Integrasi **FirewallD** & **CSF** dengan 2 profil preset (**Standard** vs **Powerful / Zero-Trust**), Port Range, IP Whitelist/Block CIDR, dan RBAC/ACL (`superadmin`, `reseller`, `user`).
-* **Auto SSL & Custom SSL:** Sertifikat gratis **Let's Encrypt** dengan **Auto-Renewal** + upload sertifikat SSL berbayar/custom.
-* **Quick App Auto-Installer:** Install langsung **WordPress**, **Laravel (`13.x`, `12.x`, `11.x`)**, **Adminer**, atau **Git Deploy** dari repositori resmi ke folder domain.
-* **PowerDNS (Opsional) & SMTP Relay:** Manajemen zona DNS lokal (lewati jika pakai Cloudflare) + pengaturan notifikasi SMTP.
+<p align="center">
+  <strong>Web Hosting &amp; Server Control Panel Open-Source Karya Anak Indonesia</strong><br />
+  Ringan • Multi-Engine (Nginx &amp; Apache) • Privilege Separation • Siap VPS Mulai 512 MB RAM
+</p>
 
 ---
 
-## Persyaratan Server
+## Tentang NusaPanel — Produk Anak Indonesia
 
-* **OS Didukung:**
-  * **Ubuntu 22.04 LTS** atau **24.04 LTS** (`amd64` / `arm64`)
-  * **AlmaLinux 9+** (`amd64` / `arm64`)
-* **Hak Akses:** Root (`sudo`)
-* **RAM Minimum:** 512 MB (disarankan 1 GB+)
+**NusaPanel** adalah proyek *open-source* karya anak bangsa Indonesia yang dibangun dari nol menggunakan **Go** dan **React (Apple Glass UI)** untuk menjadi alternatif control panel server yang **ringan, cepat, transparan, dan bebas biaya lisensi** (lisensi **MIT**).
+
+Cocok untuk developer Laravel, WordPress, Node.js (WhatsApp Gateway / API), Go, Rust, UMKM, hingga agensi dan penyedia layanan web lokal yang menginginkan kendali penuh atas VPS mereka tanpa beban RAM besar.
 
 ---
 
-## Tutorial Urutan Install di Server Baru
+## Kelebihan NusaPanel
 
-### Cara 1: 1-Perintah Install (Jika Release GitHub Sudah Tersedia)
+1. **Super Ringan & Hemat RAM:**
+   * Dikompilasi menjadi *static binary* Go + database **SQLite WAL** ter-index, berjalan mulus di VPS mulai **512 MB RAM**.
+2. **Keamanan Arsitektur *Privilege Separation*:**
+   * Memisahkan proses **`panel-web`** (berjalan sebagai user *unprivileged* `paneluser`) dan **`panel-agent`** (berjalan sebagai `root`) melalui Unix socket terproteksi `SO_PEERCRED`, lengkap dengan proteksi *anti-IDOR*, *anti-SQLi*, *anti-Zip-Slip*, dan *rate-limiting*.
+3. **Multi-Web Engine (Nginx & Apache):**
+   * Mendukung **Nginx** dan **Apache** lengkap dengan fitur *Switch Engine* serta auto-aktivasi modul Apache (`proxy_fcgi`, `rewrite`, `ssl`) dan auto-reload PHP-FPM.
+4. **Manajemen PHP 8.2+ & Ekstensi Lengkap:**
+   * Mendukung **PHP 8.2, 8.3, 8.4** dengan PHP-FPM Pool terisolasi, Web GUI editor `php.ini`, serta **Manajer Ekstensi PHP** 1-klik (`gd`, `imagick`, `intl`, `bcmath`, `opcache`, `exif`, `soap`, `xsl`, `redis`, `gmp`, `imap`, `ldap`, `calendar`) untuk kebutuhan grafik, cetak PDF, dokumen Excel/Word, dan cache.
+5. **App Runtimes Modern (Node.js, Go, Rust) + Redis:**
+   * Menjalankan aplikasi daemon (seperti WhatsApp Gateway, bot, API Go/Rust, SSR) via `systemd` + Reverse Proxy WebSocket, serta installer **Redis Cache Server**.
+6. **Multi-Database & Adminer:**
+   * Mendukung **MariaDB**, **PostgreSQL**, dan **SQLite** dengan tombol buka/tutup **Remote Access** + **Adminer** (Import/Export SQL ringan).
+7. **File Manager Aman, Pure-FTPd & Quick App Auto-Installer:**
+   * Upload file biner *byte-identical*, editor kode, `chmod`, rename/copy/move, compress/extract ZIP *anti-Zip-Slip*, dan **Auto-Install** langsung ke domain untuk **WordPress**, **Laravel (`13.x`, `12.x`, `11.x`)**, **Adminer**, serta **Git Deploy**.
+8. **Auto SSL & Firewall Terintegrasi:**
+   * Sertifikat gratis **Let's Encrypt** dengan **Auto-Renewal** + upload **Custom/Paid SSL**, serta integrasi **FirewallD** & **CSF** (profil *Standard* vs *Powerful*, port range, IP whitelist/block CIDR).
+9. **PowerDNS (Opsional), SMTP Relay & Keamanan Login:**
+   * Manajemen zona DNS lokal (bisa dilewati jika memakai Cloudflare), notifikasi **SMTP Relay**, fitur **Lupa Password** via email, **CAPTCHA** opsional (*Offline Built-in*, *Cloudflare Turnstile*, atau *Google reCAPTCHA*), serta **auto-generate password SuperAdmin unik** setiap kali instalasi di server baru.
+
+---
+
+## Sistem Operasi (OS) yang Didukung
+
+Saat ini NusaPanel mendukung penuh arsitektur **`amd64` (`x86_64`)** dan **`arm64` (`aarch64`)** pada:
+
+* **Ubuntu 22.04 LTS** (Jammy Jellyfish)
+* **Ubuntu 24.04 LTS** (Noble Numbat)
+* **AlmaLinux 9+** (RHEL 9 compatible)
+
+*Hak akses: `root` / `sudo` | RAM minimum: 512 MB (disarankan 1 GB+).*
+
+---
+
+## Tutorial Instalasi di VPS Real
+
+### Cara 1: 1-Perintah Install (Menggunakan GitHub Releases)
 
 Login ke VPS via SSH sebagai `root` (atau `sudo -i`), lalu jalankan:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/<USERNAME_GITHUB>/nusapanel/main/scripts/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/NusaPanel/nusapanel/main/scripts/install.sh | sudo bash
 ```
 
-*(Ganti `<USERNAME_GITHUB>` dengan username GitHub Anda, lalu unggah binary `panel-agent` & `panel-web` ke GitHub Releases repo tersebut.)*
+*(Catatan: Cara 1 membutuhkan aset binary di halaman **GitHub Releases** — otomatis dibuat oleh GitHub Actions setiap kali Anda membuat tag rilis `v1.0.0`, dst.)*
 
-### Cara 2: Build & Install dari Source (Selalu Berhasil)
+### Cara 2: Build & Install Langsung dari Source (Selalu Berhasil)
 
-1. **Siapkan Git & Go (minimal Go 1.24+) + Node.js di server:**
-   * **Ubuntu 22.04+:**
+1. **Siapkan Git, Node.js, dan Go (minimal Go 1.24+):**
+   * **Ubuntu 22.04 / 24.04 LTS:**
      ```bash
      sudo apt update && sudo apt install -y git curl tar nodejs npm
      curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -
@@ -56,43 +82,44 @@ curl -sSL https://raw.githubusercontent.com/<USERNAME_GITHUB>/nusapanel/main/scr
      export PATH=$PATH:/usr/local/go/bin
      ```
 
-2. **Clone Repositori Resmi:**
+2. **Clone Repositori Resmi NusaPanel:**
    ```bash
-   git clone https://github.com/<USERNAME_GITHUB>/nusapanel.git
+   git clone https://github.com/NusaPanel/nusapanel.git
    cd nusapanel
    ```
 
 3. **Build Frontend & Binary Go (Hardened Static Build):**
    ```bash
    cd web && npm install && npm run build && cd ..
-   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-agent ./cmd/panel-agent
-   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-web ./cmd/panel-web
+   CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-agent ./cmd/panel-agent
+   CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-web ./cmd/panel-web
    ```
 
-4. **Jalankan Installer Systemd & User Unprivileged:**
+4. **Jalankan Installer Systemd & Generate Password SuperAdmin:**
    ```bash
    sudo bash scripts/install.sh
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now panel-agent panel-web
    ```
+   Di akhir proses, terminal akan langsung menampilkan **URL Akses (`http://<IP-VPS>:8443`)**, **Username (`admin`)**, dan **Password acak unik** untuk login pertama kali.
 
-5. **Buka Panel di Browser & Jalankan Setup Wizard:**
-   * Akses `http://<IP-SERVER>:8443` (disarankan pasang Nginx/Caddy TLS reverse proxy di depan port `8443` untuk produksi).
-   * Buat akun **SuperAdmin** pertama Anda.
-   * Klik **✨ Setup Server Otomatis** untuk memasang paket pilihan (**Nginx/Apache, PHP 8.3, MariaDB, Adminer, FirewallD, Node.js**, dll) dalam 1 klik!
+5. **Konfigurasi Awal di Browser:**
+   * Buka `http://<IP-VPS>:8443` dan login memakai kredensial yang tampil di terminal.
+   * Klik **✨ Setup Server Otomatis** untuk memasang paket pilihan (**Nginx/Apache, PHP 8.3 + ekstensi grafik/PDF/cetak, MariaDB, Adminer, FirewallD, Node.js, Redis**, dll) dalam 1 klik!
+   * **Rekomendasi Produksi Publik:** Segera ganti password `admin`, pasang **Nginx / Caddy Reverse Proxy HTTPS (TLS)** di depan port `8443`, dan aktifkan **CAPTCHA** di menu *Email & Notifikasi → Keamanan Login*.
 
 ---
 
 ## Cara Update NusaPanel
 
-* **Update Service Linux (PHP, Nginx, MariaDB, Firewall):**
-  Klik tombol **Update Paket Linux** di menu **Services & PHP**, atau jalankan `apt update && apt upgrade` / `dnf upgrade`.
-* **Update Binary NusaPanel:**
+* **Cek Rilis Terbaru dari Web Panel:**
+  Buka menu **Services & PHP** lalu klik tombol **Cek Update NusaPanel**.
+* **Update Layanan Linux (PHP, Nginx, Apache, MariaDB, Firewall):**
+  Klik **Update Paket Linux** di menu **Services & PHP**, atau jalankan `apt update && apt upgrade` / `dnf upgrade`.
+* **Update Binary NusaPanel dari Source:**
   ```bash
   cd nusapanel && git pull
   cd web && npm install && npm run build && cd ..
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-agent ./cmd/panel-agent
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-web ./cmd/panel-web
+  CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-agent ./cmd/panel-agent
+  CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-web ./cmd/panel-web
   sudo systemctl restart panel-agent panel-web
   ```
 
@@ -100,4 +127,4 @@ curl -sSL https://raw.githubusercontent.com/<USERNAME_GITHUB>/nusapanel/main/scr
 
 ## Lisensi
 
-Dirilis di bawah lisensi **MIT** ([LICENSE](LICENSE)) — bebas digunakan, dimodifikasi, dan didistribusikan secara komersial maupun non-komersial.
+Dirilis di bawah lisensi **MIT** ([LICENSE](LICENSE)) — bebas digunakan, dipelajari, dimodifikasi, dan didistribusikan secara komersial maupun non-komersial.

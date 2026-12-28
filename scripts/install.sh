@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # NusaPanel 1-Command Installer (AlmaLinux 9+ & Ubuntu 22.04+)
-# Repo: https://github.com/<USERNAME_GITHUB>/nusapanel
+# Repo: https://github.com/NusaPanel/nusapanel
 
-REPO_SLUG="${NUSAPANEL_REPO:-}"
+REPO_SLUG="${NUSAPANEL_REPO:-NusaPanel/nusapanel}"
 
 if [[ $EUID -ne 0 ]]; then
   echo "Error: Jalankan installer sebagai root (sudo bash)."

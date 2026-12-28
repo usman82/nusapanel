@@ -319,7 +319,7 @@ func main() {
 			repo = strings.TrimSpace(os.Getenv("NUSAPANEL_REPO"))
 		}
 		if repo == "" {
-			repo = "usman/nusapanel"
+			repo = "NusaPanel/nusapanel"
 		}
 		if !githubRepoPattern.MatchString(repo) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "format repo GitHub tidak valid (gunakan owner/repo)"})
