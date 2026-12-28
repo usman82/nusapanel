@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1229,7 +1230,11 @@ func main() {
 		}
 		relPath := filepath.Join(r.FormValue("dir"), filepath.Base(hdr.Filename))
 		u := auth.UserFromContext(r.Context())
-		if err := agentClient.Call("file.write", map[string]any{"user": u.Username, "rel_path": relPath, "content": string(b)}, nil); err != nil {
+		if err := agentClient.CallWithTimeout("file.write", map[string]any{
+			"user":        u.Username,
+			"rel_path":    relPath,
+			"content_b64": base64.StdEncoding.EncodeToString(b),
+		}, nil, 60*time.Second); err != nil {
 			writeErr(w, http.StatusBadGateway, "upload failed", err)
 			return
 		}

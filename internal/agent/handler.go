@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -333,9 +334,11 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err := drv.CreateVhost(spec); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}
-		if err := drv.TestConfig(); err == nil {
-			_ = drv.Reload()
+		if err := drv.TestConfig(); err != nil {
+			_ = drv.DeleteVhost(p.Domain)
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("vhost config test failed (rolled back): %v", err)}
 		}
+		_ = drv.Reload()
 
 		b, _ := json.Marshal(map[string]any{
 			"domain":   p.Domain,
@@ -736,15 +739,26 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 
 	case "file.write":
 		var p struct {
-			User    string `json:"user"`
-			RelPath string `json:"rel_path"`
-			Content string `json:"content"`
+			User       string `json:"user"`
+			RelPath    string `json:"rel_path"`
+			Content    string `json:"content"`
+			ContentB64 string `json:"content_b64"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
 		}
 		if err := ipc.ValidateUsername(p.User); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if p.ContentB64 != "" {
+			raw, err := base64.StdEncoding.DecodeString(p.ContentB64)
+			if err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: "invalid base64 content"}
+			}
+			if err := filedrv.WriteBytes(filepath.Join("/home", p.User, "web"), p.RelPath, raw); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			return ipc.Response{ID: req.ID, OK: true}
 		}
 		if err := filedrv.WriteFile(filepath.Join("/home", p.User, "web"), p.RelPath, p.Content); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}

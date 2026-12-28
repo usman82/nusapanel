@@ -104,7 +104,7 @@ func ReadFile(baseDir, relPath string) (string, error) {
 	return string(b), nil
 }
 
-func WriteFile(baseDir, relPath, content string) error {
+func WriteBytes(baseDir, relPath string, data []byte) error {
 	target, err := SafeJoin(baseDir, relPath)
 	if err != nil {
 		return err
@@ -112,7 +112,11 @@ func WriteFile(baseDir, relPath, content string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(target, []byte(content), 0o644)
+	return os.WriteFile(target, data, 0o644)
+}
+
+func WriteFile(baseDir, relPath, content string) error {
+	return WriteBytes(baseDir, relPath, []byte(content))
 }
 
 func DeletePath(baseDir, relPath string) error {

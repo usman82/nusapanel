@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -59,10 +61,50 @@ func main() {
 	}
 }
 
+func resolveAllowedUID() (uint32, bool) {
+	if raw := os.Getenv("PANEL_ALLOWED_UID"); raw != "" {
+		if id, err := strconv.ParseUint(raw, 10, 32); err == nil {
+			return uint32(id), true
+		}
+	}
+	if u, err := user.Lookup("paneluser"); err == nil {
+		if id, err := strconv.ParseUint(u.Uid, 10, 32); err == nil {
+			return uint32(id), true
+		}
+	}
+	return 0, false
+}
+
+func verifyPeerCred(conn net.Conn, allowedUID uint32, hasAllowed bool) bool {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var cred *syscall.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil || credErr != nil || cred == nil {
+		return false
+	}
+	if cred.Uid == 0 || cred.Uid == uint32(os.Getuid()) {
+		return true
+	}
+	return hasAllowed && cred.Uid == allowedUID
+}
+
 func handleConn(conn net.Conn, router *agent.Router) {
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	reader := bufio.NewReader(io.LimitReader(conn, 2<<20))
+	allowedUID, hasAllowed := resolveAllowedUID()
+	if !verifyPeerCred(conn, allowedUID, hasAllowed) {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	reader := bufio.NewReader(io.LimitReader(conn, 48<<20))
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		return
