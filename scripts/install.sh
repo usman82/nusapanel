@@ -109,6 +109,9 @@ if [[ -x /usr/local/bin/panel-agent ]] && [[ -x /usr/local/bin/panel-web ]]; the
     firewall-cmd --permanent --add-port=8443/tcp >/dev/null 2>&1 || true
     firewall-cmd --reload >/dev/null 2>&1 || true
   fi
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 8443/tcp >/dev/null 2>&1 || true
+  fi
   SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   [[ -z "$SERVER_IP" ]] && SERVER_IP="<IP-SERVER>"
   echo ""
