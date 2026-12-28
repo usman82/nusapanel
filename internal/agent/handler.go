@@ -382,6 +382,9 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: "invalid webroot"}
 		}
+		if err := ssldrv.EnsureCertbot(r.osInfo.ID); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
 		paths, err := ssldrv.IssueLetsEncrypt(p.Domain, safeWebroot, p.Email)
 		if err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
@@ -391,6 +394,62 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		b, _ := json.Marshal(paths)
 		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "vhost.enable_ssl":
+		var p struct {
+			Domain         string `json:"domain"`
+			User           string `json:"user"`
+			Engine         string `json:"engine"`
+			Runtime        string `json:"runtime"`
+			RuntimeVersion string `json:"runtime_version"`
+			ProxyPort      int    `json:"proxy_port"`
+			CertPath       string `json:"cert_path"`
+			KeyPath        string `json:"key_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		docRoot := filepath.Join("/home", p.User, "web", p.Domain, "public_html")
+		spec := webdrv.VhostSpec{
+			Domain:         p.Domain,
+			User:           p.User,
+			DocRoot:        docRoot,
+			Engine:         webdrv.Engine(p.Engine),
+			Runtime:        webdrv.Runtime(p.Runtime),
+			RuntimeVersion: p.RuntimeVersion,
+			ProxyPort:      p.ProxyPort,
+			SSLEnabled:     true,
+			SSLCertPath:    p.CertPath,
+			SSLKeyPath:     p.KeyPath,
+		}
+		if spec.Runtime == webdrv.RuntimePHP {
+			ver := p.RuntimeVersion
+			if ver == "" {
+				ver = "8.3"
+			}
+			spec.PHPSocketPath = r.phpMgr.SocketPath(p.Domain, ver)
+		}
+		var drv webdrv.WebEngineDriver
+		switch spec.Engine {
+		case webdrv.EngineApache:
+			drv = r.apache
+		default:
+			drv = r.nginx
+		}
+		if err := drv.CreateVhost(spec); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := drv.TestConfig(); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("ssl vhost config test failed: %v", err)}
+		}
+		_ = drv.Reload()
+		return ipc.Response{ID: req.ID, OK: true}
 
 	case "ssl.upload_custom":
 		var p struct {

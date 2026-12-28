@@ -822,10 +822,19 @@ func main() {
 			"webroot":    site.DocRoot,
 			"email":      req.Email,
 			"auto_renew": req.AutoRenew,
-		}, &res, 2*time.Minute); err != nil {
-			writeErr(w, http.StatusBadGateway, "ssl issue failed", err)
+		}, &res, 3*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "ssl issue failed (pastikan domain mengarah ke IP VPS & proxy Cloudflare nonaktif sementara saat verifikasi)", err)
 			return
 		}
+		_ = agentClient.Call("vhost.enable_ssl", map[string]any{
+			"domain":          site.Domain,
+			"user":            u.Username,
+			"engine":          site.WebEngine,
+			"runtime":         site.RuntimeType,
+			"runtime_version": site.RuntimeVersion,
+			"cert_path":       res["cert_path"],
+			"key_path":        res["key_path"],
+		}, nil)
 		_ = store.UpdateWebsiteSSL(site.Domain, "letsencrypt", true, req.AutoRenew)
 		store.LogAudit(&u.ID, "ssl.letsencrypt", site.Domain, clientIP(r))
 		writeJSON(w, http.StatusOK, res)
@@ -858,6 +867,15 @@ func main() {
 			writeErr(w, http.StatusBadGateway, "custom ssl failed", err)
 			return
 		}
+		_ = agentClient.Call("vhost.enable_ssl", map[string]any{
+			"domain":          site.Domain,
+			"user":            u.Username,
+			"engine":          site.WebEngine,
+			"runtime":         site.RuntimeType,
+			"runtime_version": site.RuntimeVersion,
+			"cert_path":       res["cert_path"],
+			"key_path":        res["key_path"],
+		}, nil)
 		_ = store.UpdateWebsiteSSL(site.Domain, "custom", true, false)
 		store.LogAudit(&u.ID, "ssl.custom", site.Domain, clientIP(r))
 		writeJSON(w, http.StatusOK, res)

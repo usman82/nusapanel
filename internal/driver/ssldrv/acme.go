@@ -14,6 +14,32 @@ type CertPaths struct {
 	KeyPath  string `json:"key_path"`
 }
 
+// EnsureCertbot installs certbot automatically if not present on Ubuntu or AlmaLinux.
+func EnsureCertbot(osID string) error {
+	if _, err := exec.LookPath("certbot"); err == nil {
+		return nil
+	}
+	if osID == "almalinux" {
+		_, _ = exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput()
+		out, err := exec.Command("dnf", "install", "-y", "-q", "certbot").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("install certbot: %s: %w", string(out), err)
+		}
+		return nil
+	}
+	if osID == "ubuntu" {
+		_, _ = exec.Command("apt-get", "update", "-qq").CombinedOutput()
+		cmd := exec.Command("apt-get", "install", "-y", "-qq", "certbot")
+		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("install certbot: %s: %w", string(out), err)
+		}
+		return nil
+	}
+	return errors.New("certbot not installed and unsupported OS for auto-install")
+}
+
 // IssueLetsEncrypt requests a free SSL certificate via certbot webroot without shell expansion.
 func IssueLetsEncrypt(domain, webroot, email string) (*CertPaths, error) {
 	if _, err := exec.LookPath("certbot"); err != nil {
