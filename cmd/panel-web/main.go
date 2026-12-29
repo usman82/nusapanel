@@ -882,6 +882,65 @@ func main() {
 		writeJSON(w, http.StatusOK, res)
 	}))
 
+	mux.HandleFunc("GET /api/v1/panel/ssl", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		certPath := filepath.Join(cfg.DataDir, "ssl", "panel.crt")
+		keyPath := filepath.Join(cfg.DataDir, "ssl", "panel.key")
+		_, errC := os.Stat(certPath)
+		_, errK := os.Stat(keyPath)
+		dom, _ := store.GetSetting("panel_ssl_domain")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled": errC == nil && errK == nil,
+			"domain":  dom,
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/panel/ssl/enable", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain    string `json:"domain"`
+			Email     string `json:"email"`
+			AutoRenew bool   `json:"auto_renew"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Domain == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "domain wajib dipilih"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		email := strings.TrimSpace(req.Email)
+		if email == "" {
+			email = u.Email
+		}
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("panel.enable_ssl", map[string]any{
+			"domain":     site.Domain,
+			"webroot":    site.DocRoot,
+			"email":      email,
+			"auto_renew": req.AutoRenew,
+			"data_dir":   cfg.DataDir,
+		}, &res, 3*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengaktifkan SSL panel (pastikan domain mengarah ke IP VPS & proxy Cloudflare nonaktif sementara)", err)
+			return
+		}
+		_ = store.SetSetting("panel_ssl_domain", site.Domain)
+		store.LogAudit(&u.ID, "panel.ssl_enable", site.Domain, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/panel/ssl/disable", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		if err := agentClient.Call("panel.disable_ssl", map[string]any{"data_dir": cfg.DataDir}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal menonaktifkan SSL panel", err)
+			return
+		}
+		_ = store.SetSetting("panel_ssl_domain", "")
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "panel.ssl_disable", "", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("GET /api/v1/apps", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := auth.UserFromContext(r.Context())
 		apps, err := store.ListAppProcesses(u.ID, isPrivileged(u))
@@ -1558,6 +1617,18 @@ func main() {
 	defer stop()
 
 	go func() {
+		certPath := filepath.Join(cfg.DataDir, "ssl", "panel.crt")
+		keyPath := filepath.Join(cfg.DataDir, "ssl", "panel.key")
+		_, errC := os.Stat(certPath)
+		_, errK := os.Stat(keyPath)
+		if errC == nil && errK == nil {
+			slog.Info("panel-web listening (HTTPS/TLS)", "addr", cfg.ListenAddr, "socket", cfg.SocketPath)
+			if err := srv.ListenAndServeTLS(certPath, keyPath); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("https server error", "err", err)
+				os.Exit(1)
+			}
+			return
+		}
 		slog.Info("panel-web listening", "addr", cfg.ListenAddr, "socket", cfg.SocketPath)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("http server error", "err", err)

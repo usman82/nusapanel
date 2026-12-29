@@ -110,6 +110,10 @@ export default function App() {
   const [sslKeyPEM, setSslKeyPEM] = useState('')
   const [sslCABundle, setSslCABundle] = useState('')
   const [sslMsg, setSslMsg] = useState('')
+  const [panelSslStatus, setPanelSslStatus] = useState({ enabled: false, domain: '' })
+  const [panelSslDomain, setPanelSslDomain] = useState('')
+  const [panelSslEmail, setPanelSslEmail] = useState('')
+  const [panelSslMsg, setPanelSslMsg] = useState('')
   const [sslTargetDomain, setSslTargetDomain] = useState('')
   const [siteGitURL, setSiteGitURL] = useState('')
   const [laravelVer, setLaravelVer] = useState('13.x')
@@ -330,6 +334,14 @@ export default function App() {
     const res = await apiFetch('/api/v1/websites')
     if (res.ok) setWebsites((await res.json()).websites || [])
   }
+  async function loadPanelSslStatus() {
+    const res = await apiFetch('/api/v1/panel/ssl')
+    if (res.ok) {
+      const d = await res.json()
+      setPanelSslStatus(d)
+      if (d.domain && !panelSslDomain) setPanelSslDomain(d.domain)
+    }
+  }
   async function loadPhpVersions() {
     const res = await apiFetch('/api/v1/php/versions')
     if (res.ok) setPhpVersions((await res.json()).versions || [])
@@ -399,7 +411,10 @@ export default function App() {
       loadInsights()
     }
     if (active === 'users') loadUsers()
-    if (active === 'websites' || active === 'ssl') loadWebsites()
+    if (active === 'websites' || active === 'ssl') {
+      loadWebsites()
+      if (active === 'ssl') loadPanelSslStatus()
+    }
     if (active === 'services') {
       loadPhpVersions()
       loadServices()
@@ -694,6 +709,41 @@ export default function App() {
       const d = await res.json()
       setSslMsg(res.ok ? `Custom/Paid SSL terpasang untuk ${domain}` : d.error || 'Gagal pasang Custom SSL')
       loadWebsites()
+    })
+  }
+
+  async function handleEnablePanelSSL(e) {
+    e.preventDefault()
+    if (!panelSslDomain) return
+    await withBusy('panel.ssl.enable', async () => {
+      setPanelSslMsg('Memproses sertifikat Free SSL untuk NusaPanel (:8443)...')
+      const res = await apiFetch('/api/v1/panel/ssl/enable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain: panelSslDomain,
+          email: panelSslEmail || user.email,
+          auto_renew: true,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setPanelSslMsg(data.error || 'Gagal mengaktifkan SSL untuk NusaPanel')
+        return
+      }
+      setPanelSslMsg(`Free SSL NusaPanel aktif! Panel sedang restart ke HTTPS — buka ${data.url}`)
+      setTimeout(() => { window.location.href = data.url }, 3500)
+    })
+  }
+
+  async function handleDisablePanelSSL() {
+    if (!confirm('Nonaktifkan HTTPS pada NusaPanel (:8443) dan kembali ke HTTP?')) return
+    await withBusy('panel.ssl.disable', async () => {
+      const res = await apiFetch('/api/v1/panel/ssl/disable', { method: 'POST' })
+      const data = await res.json()
+      if (!res.ok) return setPanelSslMsg(data.error || 'Gagal menonaktifkan SSL panel')
+      setPanelSslMsg('SSL NusaPanel dinonaktifkan. Panel restart ke HTTP (:8443)...')
+      setTimeout(() => { window.location.href = `http://${window.location.hostname}:8443` }, 3500)
     })
   }
 
@@ -1958,8 +2008,38 @@ export default function App() {
         {/* GLOBAL SSL CERTIFICATES MENU */}
         {active === 'ssl' && (
           <div className="space-y-5">
+            <form onSubmit={handleEnablePanelSSL} className="glass-panel rounded-2xl p-5 space-y-3 border border-emerald-200/70">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Free SSL untuk Akses NusaPanel (Port :8443)</h2>
+                  <p className="text-[11px] text-slate-500">Pilih domain dari daftar website Anda untuk mengamankan panel ini dengan HTTPS tanpa mengganggu port 80/443.</p>
+                </div>
+                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${panelSslStatus.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                  {panelSslStatus.enabled ? `● HTTPS Aktif (${panelSslStatus.domain}:8443)` : '○ HTTP Polos (:8443)'}
+                </span>
+              </div>
+              {panelSslMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{panelSslMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <select value={panelSslDomain} onChange={(e) => setPanelSslDomain(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-slate-800">
+                  <option value="">-- Pilih Domain untuk NusaPanel --</option>
+                  {websites.map((w) => <option key={w.id} value={w.domain}>{w.domain}</option>)}
+                </select>
+                <input type="email" placeholder={`Email Let's Encrypt (default: ${user.email})`} value={panelSslEmail} onChange={(e) => setPanelSslEmail(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-slate-800" />
+                <div className="flex gap-2">
+                  <button type="submit" disabled={!!busyKey || !panelSslDomain} className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold px-4 py-2">
+                    {busyKey === 'panel.ssl.enable' ? 'Memproses SSL...' : (panelSslStatus.enabled ? 'Perbarui SSL Panel' : 'Aktifkan Free SSL Panel')}
+                  </button>
+                  {panelSslStatus.enabled && (
+                    <button type="button" disabled={!!busyKey} onClick={handleDisablePanelSSL} className="rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold px-3 py-2">
+                      Matikan
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+
             <div className="glass-panel rounded-2xl p-5 space-y-3">
-              <h2 className="text-sm font-bold text-slate-800">SSL Certificate Management</h2>
+              <h2 className="text-sm font-bold text-slate-800">SSL Certificate Management (Website)</h2>
               <select value={sslTargetDomain} onChange={(e) => setSslTargetDomain(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs">
                 <option value="">-- Pilih Website --</option>
                 {websites.map((w) => <option key={w.id} value={w.domain}>{w.domain}</option>)}

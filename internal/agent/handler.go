@@ -485,6 +485,98 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		_ = drv.Reload()
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "panel.enable_ssl":
+		var p struct {
+			Domain    string `json:"domain"`
+			Webroot   string `json:"webroot"`
+			Email     string `json:"email"`
+			AutoRenew bool   `json:"auto_renew"`
+			DataDir   string `json:"data_dir"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		safeWebroot, err := filedrv.SafeJoin("/home", strings.TrimPrefix(filepath.Clean(p.Webroot), "/home"))
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid webroot"}
+		}
+		dataDir := strings.TrimSpace(p.DataDir)
+		if dataDir == "" {
+			dataDir = "/opt/webpanel/data"
+		}
+		liveDir := filepath.Join("/etc/letsencrypt/live", p.Domain)
+		certSrc := filepath.Join(liveDir, "fullchain.pem")
+		keySrc := filepath.Join(liveDir, "privkey.pem")
+		if _, err := os.Stat(certSrc); err != nil {
+			if err := ssldrv.EnsureCertbot(r.osInfo.ID); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			paths, err := ssldrv.IssueLetsEncrypt(p.Domain, safeWebroot, p.Email)
+			if err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			certSrc, keySrc = paths.CertPath, paths.KeyPath
+		}
+		certBytes, err := os.ReadFile(certSrc)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		keyBytes, err := os.ReadFile(keySrc)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		sslDir := filepath.Join(dataDir, "ssl")
+		if err := os.MkdirAll(sslDir, 0o750); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		certDst := filepath.Join(sslDir, "panel.crt")
+		keyDst := filepath.Join(sslDir, "panel.key")
+		if err := os.WriteFile(certDst, certBytes, 0o644); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := os.WriteFile(keyDst, keyBytes, 0o600); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if info, err := os.Stat(dataDir); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				uid, gid := int(st.Uid), int(st.Gid)
+				_ = os.Chown(sslDir, uid, gid)
+				_ = os.Chown(certDst, uid, gid)
+				_ = os.Chown(keyDst, uid, gid)
+			}
+		}
+		if p.AutoRenew {
+			_ = ssldrv.EnsureAutoRenew()
+			hook := fmt.Sprintf("#!/usr/bin/env bash\ncp -f %q %q && cp -f %q %q && chmod 0644 %q && chmod 0600 %q && systemctl restart panel-web\n",
+				certSrc, certDst, keySrc, keyDst, certDst, keyDst)
+			_ = os.MkdirAll("/etc/letsencrypt/renewal-hooks/deploy", 0o755)
+			_ = os.WriteFile("/etc/letsencrypt/renewal-hooks/deploy/nusapanel-panel.sh", []byte(hook), 0o755)
+		}
+		if _, err := exec.LookPath("systemd-run"); err == nil {
+			_ = exec.Command("systemd-run", "--on-active=2s", "--unit=nusapanel-panel-ssl-restart", "systemctl", "restart", "panel-web").Run()
+		}
+		b, _ := json.Marshal(map[string]any{"domain": p.Domain, "url": "https://" + p.Domain + ":8443"})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "panel.disable_ssl":
+		var p struct {
+			DataDir string `json:"data_dir"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		dataDir := strings.TrimSpace(p.DataDir)
+		if dataDir == "" {
+			dataDir = "/opt/webpanel/data"
+		}
+		_ = os.Remove(filepath.Join(dataDir, "ssl", "panel.crt"))
+		_ = os.Remove(filepath.Join(dataDir, "ssl", "panel.key"))
+		if _, err := exec.LookPath("systemd-run"); err == nil {
+			_ = exec.Command("systemd-run", "--on-active=2s", "--unit=nusapanel-panel-ssl-restart", "systemctl", "restart", "panel-web").Run()
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	case "ssl.upload_custom":
 		var p struct {
 			Domain   string `json:"domain"`
