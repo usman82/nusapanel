@@ -91,6 +91,38 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at DATETIME NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'full',
+    db_name TEXT NOT NULL DEFAULT '',
+    db_engine TEXT NOT NULL DEFAULT '',
+    file_path TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    destination TEXT NOT NULL DEFAULT 'local',
+    gdrive_file_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'completed',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_backups_domain ON backups(domain);
+
+CREATE TABLE IF NOT EXISTS backup_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    frequency TEXT NOT NULL DEFAULT 'daily',
+    scope TEXT NOT NULL DEFAULT 'full',
+    db_name TEXT NOT NULL DEFAULT '',
+    db_engine TEXT NOT NULL DEFAULT '',
+    destination TEXT NOT NULL DEFAULT 'local',
+    keep_local INTEGER NOT NULL DEFAULT 5,
+    keep_cloud INTEGER NOT NULL DEFAULT 5,
+    last_run_at DATETIME,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Default ACL Seed
 INSERT OR IGNORE INTO acl_permissions (role, permission_key) VALUES
     ('superadmin', '*'),

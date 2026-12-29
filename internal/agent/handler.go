@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"webpanel/internal/driver/appdrv"
+	"webpanel/internal/driver/backupdrv"
 	"webpanel/internal/driver/dbdrv"
 	"webpanel/internal/driver/dnsdrv"
 	"webpanel/internal/driver/filedrv"
@@ -1125,6 +1126,94 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "backup.create":
+		var p struct {
+			Domain   string `json:"domain"`
+			User     string `json:"user"`
+			Scope    string `json:"scope"`
+			DBName   string `json:"db_name"`
+			DBEngine string `json:"db_engine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		archivePath, sizeBytes, err := backupdrv.CreateBackup(p.Domain, p.User, p.Scope, p.DBName, p.DBEngine)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		b, _ := json.Marshal(map[string]any{
+			"archive_path": archivePath,
+			"file_name":    filepath.Base(archivePath),
+			"size_bytes":   sizeBytes,
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "backup.restore":
+		var p struct {
+			ArchivePath string `json:"archive_path"`
+			Domain      string `json:"domain"`
+			User        string `json:"user"`
+			Engine      string `json:"engine"`
+			PHPVersion  string `json:"php_version"`
+			DBName      string `json:"db_name"`
+			DBEngine    string `json:"db_engine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		cleanArchive := filepath.Clean(p.ArchivePath)
+		if !strings.HasPrefix(cleanArchive, backupdrv.BackupRootDir+string(filepath.Separator)) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid archive path"}
+		}
+		meta, err := backupdrv.RestoreBackup(cleanArchive, p.Domain, p.User, p.DBName, p.DBEngine)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		docRoot := filepath.Join("/home", p.User, "web", p.Domain, "public_html")
+		fixDocRootPerms(r.osInfo.ID, docRoot)
+		if p.PHPVersion != "" {
+			_ = r.phpMgr.Reload(p.PHPVersion)
+		}
+		if p.Engine == "apache" {
+			if err := r.apache.TestConfig(); err == nil {
+				_ = r.apache.Reload()
+			}
+		} else {
+			if err := r.nginx.TestConfig(); err == nil {
+				_ = r.nginx.Reload()
+			}
+		}
+		b, _ := json.Marshal(meta)
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "backup.delete_file":
+		var p struct {
+			ArchivePath string `json:"archive_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		cleanArchive := filepath.Clean(p.ArchivePath)
+		if !strings.HasPrefix(cleanArchive, backupdrv.BackupRootDir+string(filepath.Separator)) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid archive path"}
+		}
+		if err := os.Remove(cleanArchive); err != nil && !os.IsNotExist(err) {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	default:
 		return ipc.Response{ID: req.ID, OK: false, Error: "unknown method: " + req.Method}
 	}
@@ -1349,8 +1438,13 @@ body {
   background: linear-gradient(135deg, #f2f7f4 0%, #f8fafc 55%, #eef4f8 100%) !important;
   margin: 0 !important;
 }
-#h1, #version, .version, p.logout ~ p, a[href*="adminer.org"] {
+#h1, #version, .version, p.logout ~ p, a[href*="adminer.org"], #menu > p:first-child a img {
   display: none !important;
+}
+.logout {
+  position: static !important;
+  float: right !important;
+  margin: 0 0 8px 8px !important;
 }
 #menu {
   position: fixed !important;
@@ -1431,12 +1525,33 @@ input[type="submit"], button {
   color: #ffffff !important;
   border: none !important;
   border-radius: 9px !important;
-  padding: 7px 14px !important;
+  padding: 6px 12px !important;
+  font-size: 12px !important;
   font-weight: 600 !important;
   cursor: pointer !important;
 }
 input[type="submit"]:hover, button:hover {
   background: #10b981 !important;
+}
+table a, table a:visited {
+  color: #059669 !important;
+  text-decoration: none !important;
+  font-weight: 500 !important;
+}
+th a, thead a, td.links a, table td:last-child a {
+  display: inline-block !important;
+  background: #ecfdf5 !important;
+  color: #065f46 !important;
+  border: 1px solid #a7f3d0 !important;
+  border-radius: 8px !important;
+  padding: 3px 9px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  margin: 1px 2px !important;
+}
+th a:hover, thead a:hover, td.links a:hover, table td:last-child a:hover {
+  background: #059669 !important;
+  color: #ffffff !important;
 }
 table {
   border-collapse: collapse !important;

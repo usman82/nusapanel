@@ -194,6 +194,12 @@ func (s *Store) GetUserByEmail(email string) (*User, error) {
 	return &u, nil
 }
 
+func (s *Store) GetUsernameByID(userID int64) (string, error) {
+	var username string
+	err := s.db.QueryRow(`SELECT username FROM users WHERE id = ?`, userID).Scan(&username)
+	return username, err
+}
+
 func (s *Store) UpdateUserPassword(userID int64, passwordHash string) error {
 	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
 	return err
@@ -594,4 +600,150 @@ func (s *Store) LogAudit(userID *int64, action, target, ip string) {
 		`INSERT INTO audit_logs (user_id, action, target, ip_address) VALUES (?, ?, ?, ?)`,
 		userID, action, target, ip,
 	)
+}
+
+type BackupRecord struct {
+	ID           int64     `json:"id"`
+	UserID       int64     `json:"user_id"`
+	Domain       string    `json:"domain"`
+	Scope        string    `json:"scope"`
+	DBName       string    `json:"db_name"`
+	DBEngine     string    `json:"db_engine"`
+	FilePath     string    `json:"file_path"`
+	SizeBytes    int64     `json:"size_bytes"`
+	Destination  string    `json:"destination"`
+	GDriveFileID string    `json:"gdrive_file_id"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type BackupSchedule struct {
+	ID          int64      `json:"id"`
+	UserID      int64      `json:"user_id"`
+	Domain      string     `json:"domain"`
+	Enabled     bool       `json:"enabled"`
+	Frequency   string     `json:"frequency"`
+	Scope       string     `json:"scope"`
+	DBName      string     `json:"db_name"`
+	DBEngine    string     `json:"db_engine"`
+	Destination string     `json:"destination"`
+	KeepLocal   int        `json:"keep_local"`
+	KeepCloud   int        `json:"keep_cloud"`
+	LastRunAt   *time.Time `json:"last_run_at,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+func (s *Store) CreateBackupRecord(b BackupRecord) (*BackupRecord, error) {
+	res, err := s.db.Exec(
+		`INSERT INTO backups (user_id, domain, scope, db_name, db_engine, file_path, size_bytes, destination, gdrive_file_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.UserID, b.Domain, b.Scope, b.DBName, b.DBEngine, b.FilePath, b.SizeBytes, b.Destination, b.GDriveFileID, b.Status,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	b.ID = id
+	b.CreatedAt = time.Now()
+	return &b, nil
+}
+
+func (s *Store) ListBackups(userID int64, isAdmin bool, domain string) ([]BackupRecord, error) {
+	q := `SELECT id, user_id, domain, scope, db_name, db_engine, file_path, size_bytes, destination, gdrive_file_id, status, created_at FROM backups WHERE 1=1`
+	var args []any
+	if !isAdmin {
+		q += ` AND user_id = ?`
+		args = append(args, userID)
+	}
+	if domain != "" {
+		q += ` AND domain = ?`
+		args = append(args, domain)
+	}
+	q += ` ORDER BY domain ASC, id DESC LIMIT 500`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []BackupRecord
+	for rows.Next() {
+		var b BackupRecord
+		if err := rows.Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, b)
+	}
+	return list, nil
+}
+
+func (s *Store) GetBackupForUser(id int64, userID int64, isAdmin bool) (*BackupRecord, error) {
+	var b BackupRecord
+	q := `SELECT id, user_id, domain, scope, db_name, db_engine, file_path, size_bytes, destination, gdrive_file_id, status, created_at FROM backups WHERE id = ?`
+	var err error
+	if isAdmin {
+		err = s.db.QueryRow(q, id).Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt)
+	} else {
+		err = s.db.QueryRow(q+` AND user_id = ?`, id, userID).Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (s *Store) DeleteBackupRecord(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM backups WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) UpsertBackupSchedule(sc BackupSchedule) error {
+	en := 0
+	if sc.Enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO backup_schedules (user_id, domain, enabled, frequency, scope, db_name, db_engine, destination, keep_local, keep_cloud, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(domain) DO UPDATE SET
+			enabled = excluded.enabled,
+			frequency = excluded.frequency,
+			scope = excluded.scope,
+			db_name = excluded.db_name,
+			db_engine = excluded.db_engine,
+			destination = excluded.destination,
+			keep_local = excluded.keep_local,
+			keep_cloud = excluded.keep_cloud,
+			updated_at = CURRENT_TIMESTAMP`,
+		sc.UserID, sc.Domain, en, sc.Frequency, sc.Scope, sc.DBName, sc.DBEngine, sc.Destination, sc.KeepLocal, sc.KeepCloud,
+	)
+	return err
+}
+
+func (s *Store) ListBackupSchedules(userID int64, isAdmin bool) ([]BackupSchedule, error) {
+	q := `SELECT id, user_id, domain, enabled, frequency, scope, db_name, db_engine, destination, keep_local, keep_cloud, last_run_at, updated_at FROM backup_schedules`
+	var rows *sql.Rows
+	var err error
+	if isAdmin {
+		rows, err = s.db.Query(q + ` ORDER BY domain ASC LIMIT 200`)
+	} else {
+		rows, err = s.db.Query(q+` WHERE user_id = ? ORDER BY domain ASC LIMIT 200`, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []BackupSchedule
+	for rows.Next() {
+		var sc BackupSchedule
+		var en int
+		if err := rows.Scan(&sc.ID, &sc.UserID, &sc.Domain, &en, &sc.Frequency, &sc.Scope, &sc.DBName, &sc.DBEngine, &sc.Destination, &sc.KeepLocal, &sc.KeepCloud, &sc.LastRunAt, &sc.UpdatedAt); err != nil {
+			return nil, err
+		}
+		sc.Enabled = en == 1
+		list = append(list, sc)
+	}
+	return list, nil
+}
+
+func (s *Store) MarkBackupScheduleRun(domain string) {
+	_, _ = s.db.Exec(`UPDATE backup_schedules SET last_run_at = CURRENT_TIMESTAMP WHERE domain = ?`, domain)
 }

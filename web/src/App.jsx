@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   ArrowLeft,
+  Cloud,
   Copy,
   Cpu,
   Database,
@@ -22,6 +23,7 @@ import {
   Mail,
   Move,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Settings,
@@ -43,6 +45,7 @@ const navGroups = [
       { id: 'apps', label: 'App Runtimes', icon: Terminal },
       { id: 'databases', label: 'Databases (Multi-DB)', icon: Database },
       { id: 'files', label: 'File Manager & FTP', icon: FolderOpen },
+      { id: 'backups', label: 'Backup & Restore', icon: Archive },
     ],
   },
   {
@@ -160,6 +163,27 @@ export default function App() {
   const [ftpSubDir, setFtpSubDir] = useState('')
   const [ftpPass, setFtpPass] = useState('')
   const [ftpMsg, setFtpMsg] = useState('')
+
+  // Backup & Restore + Google Drive + Scheduler
+  const [backupsList, setBackupsList] = useState([])
+  const [backupSchedules, setBackupSchedules] = useState([])
+  const [backupSubTab, setBackupSubTab] = useState('backups')
+  const [backupDomain, setBackupDomain] = useState('')
+  const [backupFilterDomain, setBackupFilterDomain] = useState('')
+  const [backupScope, setBackupScope] = useState('full')
+  const [backupDest, setBackupDest] = useState('local')
+  const [backupDBName, setBackupDBName] = useState('')
+  const [backupMsg, setBackupMsg] = useState('')
+  const [gdriveStatus, setGdriveStatus] = useState({ configured: false, connected: false, client_id: '', folder: 'NusaPanel Backups' })
+  const [gdriveClientId, setGdriveClientId] = useState('')
+  const [gdriveClientSecret, setGdriveClientSecret] = useState('')
+  const [schedDomain, setSchedDomain] = useState('')
+  const [schedEnabled, setSchedEnabled] = useState(true)
+  const [schedFreq, setSchedFreq] = useState('daily')
+  const [schedScope, setSchedScope] = useState('full')
+  const [schedDest, setSchedDest] = useState('local')
+  const [schedKeepLocal, setSchedKeepLocal] = useState(5)
+  const [schedKeepCloud, setSchedKeepCloud] = useState(5)
 
   // DNS
   const [dnsDomain, setDnsDomain] = useState('')
@@ -376,6 +400,49 @@ export default function App() {
     const res = await apiFetch('/api/v1/databases')
     if (res.ok) setDbList((await res.json()).databases || [])
   }
+  async function loadBackups(dom = '') {
+    try {
+      const q = dom ? `?domain=${encodeURIComponent(dom)}` : ''
+      const res = await apiFetch(`/api/v1/backups${q}`)
+      if (res.ok) {
+        const d = await res.json()
+        setBackupsList(d.backups || [])
+      }
+    } catch {}
+  }
+
+  async function loadBackupSchedules() {
+    try {
+      const res = await apiFetch('/api/v1/backups/schedules')
+      if (res.ok) {
+        const d = await res.json()
+        setBackupSchedules(d.schedules || [])
+      }
+    } catch {}
+  }
+
+  async function loadGDriveStatus() {
+    try {
+      const res = await apiFetch('/api/v1/backups/gdrive')
+      if (res.ok) {
+        const d = await res.json()
+        setGdriveStatus(d)
+        if (d.client_id && !gdriveClientId) setGdriveClientId(d.client_id)
+      }
+    } catch {}
+  }
+
+  useEffect(() => {
+    const onMsg = (ev) => {
+      if (ev.data === 'nusapanel-gdrive-connected') {
+        loadGDriveStatus()
+        setBackupMsg('✅ Google Drive berhasil terhubung ke NusaPanel!')
+      }
+    }
+    window.addEventListener('message', onMsg)
+    return () => window.removeEventListener('message', onMsg)
+  }, [])
+
   async function loadFirewallRules() {
     const res = await apiFetch('/api/v1/firewall/rules')
     if (res.ok) setFwRules((await res.json()).rules || [])
@@ -427,6 +494,13 @@ export default function App() {
       if (!dbPass) setDbPass(genStrongDbPass())
     }
     if (active === 'files') loadFiles()
+    if (active === 'backups') {
+      loadWebsites()
+      loadDatabases()
+      loadBackups(backupFilterDomain)
+      loadBackupSchedules()
+      loadGDriveStatus()
+    }
     if (active === 'firewall') {
       loadFirewallRules()
       loadServices()
@@ -1222,6 +1296,116 @@ export default function App() {
       setFtpUser('')
       setFtpPass('')
       setFtpMsg(`Akun FTP dibuat (chroot: ${data.home_dir})`)
+    })
+  }
+
+  // Backup & Restore handlers
+  async function handleCreateBackup(e) {
+    e.preventDefault()
+    const targetDomain = backupDomain || (websites[0]?.domain || '')
+    if (!targetDomain) return setBackupMsg('Pilih domain terlebih dahulu')
+    await withBusy('backup.create', async () => {
+      setBackupMsg('')
+      const res = await apiFetch('/api/v1/backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain: targetDomain,
+          scope: backupScope,
+          destination: backupDest,
+          db_name: backupDBName,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setBackupMsg(data.error || 'Gagal membuat backup')
+      setBackupMsg(`✅ Backup ${targetDomain} (${backupScope} → ${backupDest}) berhasil dibuat!`)
+      loadBackups(backupFilterDomain)
+    })
+  }
+
+  async function handleRestoreBackup(b) {
+    const label = b.file_path ? b.file_path.split('/').pop() : `backup-${b.domain}.tar.gz`
+    if (!confirm(`Restore backup ${label} ke domain ${b.domain}?\n\nFile public_html & database akan dipulihkan dan web + database otomatis diaktifkan.`)) return
+    await withBusy(`backup.restore.${b.id}`, async () => {
+      setBackupMsg('')
+      const res = await apiFetch('/api/v1/backups/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: b.id }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setBackupMsg(data.error || 'Restore gagal')
+      setBackupMsg(`✅ Restore ${b.domain} berhasil! Website & database telah aktif kembali.`)
+      loadWebsites()
+    })
+  }
+
+  async function handleDeleteBackup(b) {
+    const label = b.file_path ? b.file_path.split('/').pop() : `backup-${b.domain}.tar.gz`
+    if (!confirm(`Hapus backup ${label} (${b.domain})?`)) return
+    await withBusy(`backup.del.${b.id}`, async () => {
+      setBackupMsg('')
+      const res = await apiFetch('/api/v1/backups', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: b.id }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setBackupMsg(data.error || 'Gagal menghapus backup')
+      setBackupMsg(`Backup #${b.id} (${b.domain}) dihapus.`)
+      loadBackups(backupFilterDomain)
+    })
+  }
+
+  async function handleSaveSchedule(e) {
+    e.preventDefault()
+    const targetDomain = schedDomain || (websites[0]?.domain || '')
+    if (!targetDomain) return setBackupMsg('Pilih domain terlebih dahulu')
+    await withBusy('backup.schedule', async () => {
+      setBackupMsg('')
+      const res = await apiFetch('/api/v1/backups/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain: targetDomain,
+          enabled: schedEnabled,
+          frequency: schedFreq,
+          scope: schedScope,
+          destination: schedDest,
+          keep_local: Number(schedKeepLocal) || 0,
+          keep_cloud: Number(schedKeepCloud) || 0,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setBackupMsg(data.error || 'Gagal menyimpan jadwal')
+      setBackupMsg(`✅ Jadwal backup otomatis untuk ${targetDomain} (${schedFreq}) tersimpan!`)
+      loadBackupSchedules()
+    })
+  }
+
+  async function handleConnectGDrive(e) {
+    e.preventDefault()
+    await withBusy('backup.gdrive', async () => {
+      setBackupMsg('')
+      const res = await apiFetch('/api/v1/backups/gdrive/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: gdriveClientId, client_secret: gdriveClientSecret }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setBackupMsg(data.error || 'Gagal menyambungkan Google Drive')
+      window.open(data.auth_url, 'nusapanel_gdrive', 'width=560,height=680')
+      setBackupMsg('Silakan selesaikan login Google Drive di jendela popup yang terbuka.')
+    })
+  }
+
+  async function handleDisconnectGDrive() {
+    await withBusy('backup.gdrive_off', async () => {
+      const res = await apiFetch('/api/v1/backups/gdrive/disconnect', { method: 'POST' })
+      if (res.ok) {
+        setBackupMsg('Google Drive diputus.')
+        loadGDriveStatus()
+      }
     })
   }
 
@@ -2470,6 +2654,336 @@ export default function App() {
               </div>
               <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Akun FTP</button>
             </form>
+          </div>
+        )}
+
+        {/* BACKUP & RESTORE */}
+        {active === 'backups' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'backups', label: 'Backup & Restore per Domain' },
+                  { id: 'gdrive', label: 'Cloud & Google Drive' },
+                  { id: 'schedule', label: 'Jadwal & Retensi' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setBackupSubTab(t.id)}
+                    className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                      backupSubTab === t.id
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-white/80 border border-slate-200 text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className={`text-[11px] font-semibold px-3 py-1.5 rounded-full border ${gdriveStatus.connected ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-500'}`}>
+                <Cloud className="w-3.5 h-3.5 inline mr-1" />
+                {gdriveStatus.connected ? 'Google Drive Terhubung' : 'Google Drive Belum Terhubung'}
+              </div>
+            </div>
+
+            {backupMsg && (
+              <div className="text-xs px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">
+                {backupMsg}
+              </div>
+            )}
+
+            {backupSubTab === 'backups' && (
+              <>
+                <form onSubmit={handleCreateBackup} className="glass-panel rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-800">Buat Backup Baru (public_html + Database)</h2>
+                      <p className="text-[11px] text-slate-500">Pilih domain, cakupan data (Full, Files saja, atau DB saja), dan lokasi penyimpanan.</p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Domain Website</label>
+                      <select
+                        value={backupDomain || (websites[0]?.domain || '')}
+                        onChange={(e) => setBackupDomain(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800"
+                      >
+                        {websites.length === 0 && <option value="">Belum ada website</option>}
+                        {websites.map((w) => (
+                          <option key={w.id} value={w.domain}>{w.domain}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Cakupan Backup</label>
+                      <select value={backupScope} onChange={(e) => setBackupScope(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        <option value="full">Full (public_html + Database)</option>
+                        <option value="files">Files Saja (public_html)</option>
+                        <option value="db">Database Saja (.sql)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Tujuan Penyimpanan</label>
+                      <select value={backupDest} onChange={(e) => setBackupDest(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        <option value="local">Lokal VPS (/opt/webpanel/backups)</option>
+                        <option value="gdrive" disabled={!gdriveStatus.connected}>Google Drive {!gdriveStatus.connected ? '(Belum Terhubung)' : ''}</option>
+                        <option value="both" disabled={!gdriveStatus.connected}>Lokal + Google Drive</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Database (Opsional / Auto)</label>
+                      <select value={backupDBName} onChange={(e) => setBackupDBName(e.target.value)} disabled={backupScope === 'files'} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800 disabled:opacity-50">
+                        <option value="">Otomatis deteksi DB</option>
+                        {databases.map((d) => (
+                          <option key={d.id} value={d.db_name}>{d.db_name} ({d.engine})</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <button type="submit" disabled={!!busyKey || websites.length === 0} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs px-5 py-2.5">
+                    {busyKey === 'backup.create' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
+                    {busyKey === 'backup.create' ? 'Memproses Backup...' : 'Buat Backup Sekarang'}
+                  </button>
+                </form>
+
+                <div className="glass-panel rounded-2xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-800">Daftar Backup Berdasarkan Domain</h2>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={backupFilterDomain}
+                        onChange={(e) => {
+                          setBackupFilterDomain(e.target.value)
+                          loadBackups(e.target.value)
+                        }}
+                        className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800"
+                      >
+                        <option value="">Semua Domain</option>
+                        {websites.map((w) => (
+                          <option key={w.id} value={w.domain}>{w.domain}</option>
+                        ))}
+                      </select>
+                      <button type="button" onClick={() => loadBackups(backupFilterDomain)} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50">
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/80">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-emerald-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        <tr>
+                          <th className="p-3">Domain</th>
+                          <th className="p-3">File Backup</th>
+                          <th className="p-3">Cakupan</th>
+                          <th className="p-3">Lokasi</th>
+                          <th className="p-3">Ukuran</th>
+                          <th className="p-3">Waktu</th>
+                          <th className="p-3 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {backupsList.length === 0 ? (
+                          <tr><td colSpan={7} className="p-5 text-center text-slate-400">Belum ada backup tersimpan.</td></tr>
+                        ) : backupsList.map((b) => (
+                          <tr key={b.id} className="hover:bg-emerald-50/40">
+                            <td className="p-3 font-semibold text-slate-800">{b.domain}</td>
+                            <td className="p-3 font-mono text-[11px] text-slate-600">
+                              {b.file_path ? b.file_path.split('/').pop() : `gdrive-${b.domain}.tar.gz`}
+                              {b.db_name && <div className="text-[10px] text-emerald-700">DB: {b.db_name} ({b.db_engine})</div>}
+                            </td>
+                            <td className="p-3">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 uppercase">{b.scope}</span>
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${b.destination === 'both' ? 'bg-indigo-100 text-indigo-700' : b.destination === 'gdrive' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                {b.destination === 'both' ? 'Lokal + GDrive' : b.destination === 'gdrive' ? 'Google Drive' : 'Lokal'}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-600">{(b.size_bytes / 1024 / 1024).toFixed(2)} MB</td>
+                            <td className="p-3 text-[11px] text-slate-500">{new Date(b.created_at).toLocaleString('id-ID')}</td>
+                            <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                              {b.file_path && (
+                                <a href={`/api/v1/backups/download?id=${b.id}`} className="inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50">
+                                  Unduh
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreBackup(b)}
+                                disabled={!!busyKey}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Restore
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBackup(b)}
+                                disabled={!!busyKey}
+                                className="inline-flex items-center px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] hover:bg-rose-100"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {backupSubTab === 'gdrive' && (
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Google Drive OAuth2 Backup</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Menggunakan scope minimal <code className="bg-slate-100 px-1.5 py-0.5 rounded">drive.file</code>. Folder tujuan di Google Drive otomatis dipisah per domain: <code className="bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded">NusaPanel Backups / &lt;domain&gt;</code>.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 text-xs text-sky-900 space-y-2">
+                  <div className="font-bold">Panduan Cepat Koneksi Google Drive:</div>
+                  <ol className="list-decimal list-inside space-y-1">
+                    <li>Buka Google Cloud Console → aktifkan <strong>Google Drive API</strong> → buat <strong>OAuth Client ID (Web Application)</strong>.</li>
+                    <li>
+                      Tambahkan <strong>Authorized Redirect URI</strong> berikut:
+                      <div className="mt-1 flex items-center gap-2">
+                        <code className="bg-white border border-sky-200 rounded-lg px-2.5 py-1 text-[11px] select-all">
+                          {`${window.location.origin}/api/v1/backups/gdrive/callback`}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/v1/backups/gdrive/callback`)}
+                          className="px-2 py-1 rounded-lg bg-white border border-sky-200 text-[11px] font-semibold"
+                        >
+                          Copy URI
+                        </button>
+                      </div>
+                    </li>
+                    <li>Tempel <strong>Client ID</strong> dan <strong>Client Secret</strong> di bawah, lalu klik hubungkan.</li>
+                  </ol>
+                </div>
+
+                <form onSubmit={handleConnectGDrive} className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Google Client ID</label>
+                      <input type="text" placeholder="xxxx.apps.googleusercontent.com" value={gdriveClientId} onChange={(e) => setGdriveClientId(e.target.value)} required className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Google Client Secret {gdriveStatus.configured ? '(Kosongkan jika tidak diubah)' : ''}</label>
+                      <input type="password" placeholder="GOCSPX-..." value={gdriveClientSecret} onChange={(e) => setGdriveClientSecret(e.target.value)} required={!gdriveStatus.configured} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="submit" disabled={!!busyKey} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2.5">
+                      <Cloud className="w-3.5 h-3.5" /> Simpan & Hubungkan Google Drive
+                    </button>
+                    {gdriveStatus.connected && (
+                      <button type="button" onClick={handleDisconnectGDrive} className="rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold text-xs px-4 py-2.5">
+                        Putuskan Google Drive
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {backupSubTab === 'schedule' && (
+              <div className="space-y-5">
+                <form onSubmit={handleSaveSchedule} className="glass-panel rounded-2xl p-5 space-y-4">
+                  <h2 className="text-sm font-bold text-slate-800">Penjadwalan & Retensi Otomatis</h2>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input type="checkbox" checked={schedEnabled} onChange={(e) => setSchedEnabled(e.target.checked)} />
+                    Aktifkan Backup Terjadwal Otomatis untuk Domain ini
+                  </label>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Domain</label>
+                      <select value={schedDomain || (websites[0]?.domain || '')} onChange={(e) => setSchedDomain(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        {websites.map((w) => <option key={w.id} value={w.domain}>{w.domain}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Frekuensi</label>
+                      <select value={schedFreq} onChange={(e) => setSchedFreq(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        <option value="hourly">Setiap Jam (Hourly)</option>
+                        <option value="daily">Harian (Daily)</option>
+                        <option value="weekly">Mingguan (Weekly)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Cakupan</label>
+                      <select value={schedScope} onChange={(e) => setSchedScope(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        <option value="full">Full (public_html + DB)</option>
+                        <option value="files">Files Saja</option>
+                        <option value="db">Database Saja</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Tujuan</label>
+                      <select value={schedDest} onChange={(e) => setSchedDest(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800">
+                        <option value="local">Lokal</option>
+                        <option value="gdrive" disabled={!gdriveStatus.connected}>Google Drive</option>
+                        <option value="both" disabled={!gdriveStatus.connected}>Lokal + Google Drive</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Simpan Maks. Backup Lokal (0 = tanpa batas)</label>
+                      <input type="number" min={0} value={schedKeepLocal} onChange={(e) => setSchedKeepLocal(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">Simpan Maks. Backup Cloud (0 = tanpa batas)</label>
+                      <input type="number" min={0} value={schedKeepCloud} onChange={(e) => setSchedKeepCloud(e.target.value)} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+                    </div>
+                  </div>
+                  <button type="submit" disabled={!!busyKey || websites.length === 0} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2.5">
+                    Simpan Jadwal Backup
+                  </button>
+                </form>
+
+                <div className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Jadwal Aktif Per Domain</h3>
+                  <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/80">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-emerald-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        <tr>
+                          <th className="p-3">Domain</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Frekuensi</th>
+                          <th className="p-3">Cakupan</th>
+                          <th className="p-3">Tujuan</th>
+                          <th className="p-3">Retensi</th>
+                          <th className="p-3">Terakhir Jalan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {backupSchedules.length === 0 ? (
+                          <tr><td colSpan={7} className="p-4 text-center text-slate-400">Belum ada jadwal backup otomatis.</td></tr>
+                        ) : backupSchedules.map((sc) => (
+                          <tr key={sc.id}>
+                            <td className="p-3 font-semibold text-slate-800">{sc.domain}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${sc.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                                {sc.enabled ? 'Aktif' : 'Nonaktif'}
+                              </span>
+                            </td>
+                            <td className="p-3 uppercase text-[11px]">{sc.frequency}</td>
+                            <td className="p-3 uppercase text-[11px]">{sc.scope}</td>
+                            <td className="p-3 text-[11px]">{sc.destination}</td>
+                            <td className="p-3 text-[11px]">Lokal: {sc.keep_local} | Cloud: {sc.keep_cloud}</td>
+                            <td className="p-3 text-[11px] text-slate-500">{sc.last_run_at ? new Date(sc.last_run_at).toLocaleString('id-ID') : 'Belum pernah'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

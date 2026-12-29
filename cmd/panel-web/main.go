@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +29,7 @@ import (
 	"webpanel/internal/auth"
 	"webpanel/internal/config"
 	"webpanel/internal/db"
+	"webpanel/internal/driver/backupdrv"
 	"webpanel/internal/driver/filedrv"
 	"webpanel/internal/ipc"
 	"webpanel/internal/notify"
@@ -1585,6 +1587,382 @@ func main() {
 		writeJSON(w, http.StatusOK, ins)
 	}))
 
+	// --- Backup & Restore + Google Drive + Scheduler ---
+	mux.HandleFunc("GET /api/v1/backups", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+		list, err := store.ListBackups(u.ID, isPrivileged(u), domain)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal mengambil daftar backup", err)
+			return
+		}
+		if list == nil {
+			list = []db.BackupRecord{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"backups": list})
+	}))
+
+	mux.HandleFunc("POST /api/v1/backups", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain      string `json:"domain"`
+			Scope       string `json:"scope"`
+			Destination string `json:"destination"`
+			DBName      string `json:"db_name"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if req.Scope == "" {
+			req.Scope = "full"
+		}
+		if req.Scope != "full" && req.Scope != "files" && req.Scope != "db" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scope harus full, files, atau db"})
+			return
+		}
+		if req.Destination == "" {
+			req.Destination = "local"
+		}
+		if req.Destination != "local" && req.Destination != "gdrive" && req.Destination != "both" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "destination harus local, gdrive, atau both"})
+			return
+		}
+
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		ownerUser, err := store.GetUsernameByID(site.UserID)
+		if err != nil || ownerUser == "" {
+			ownerUser = u.Username
+		}
+
+		dbName := strings.TrimSpace(req.DBName)
+		dbEngine := ""
+		if req.Scope != "files" {
+			if dbName != "" {
+				drec, derr := store.GetDatabaseForUser(dbName, u.ID, isPrivileged(u))
+				if derr != nil {
+					writeJSON(w, http.StatusNotFound, map[string]any{"error": "database tidak ditemukan"})
+					return
+				}
+				dbName = drec.DBName
+				dbEngine = drec.Engine
+			} else {
+				dbs, _ := store.ListDatabaseRecords(site.UserID, false)
+				if len(dbs) > 0 {
+					// Match domain prefix if possible, otherwise first DB owned by site owner
+					domKey := strings.ReplaceAll(strings.Split(site.Domain, ".")[0], "-", "_")
+					dbName = dbs[0].DBName
+					dbEngine = dbs[0].Engine
+					for _, d := range dbs {
+						if strings.Contains(strings.ToLower(d.DBName), strings.ToLower(domKey)) {
+							dbName = d.DBName
+							dbEngine = d.Engine
+							break
+						}
+					}
+				}
+			}
+			if req.Scope == "db" && dbName == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pilih database terlebih dahulu untuk backup DB"})
+				return
+			}
+		}
+
+		rec, err := runBackupJob(store, agentClient, site, ownerUser, req.Scope, req.Destination, dbName, dbEngine)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "backup gagal: "+err.Error(), err)
+			return
+		}
+		store.LogAudit(&u.ID, "backup.create", site.Domain+" ("+req.Scope+"/"+req.Destination+")", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backup": rec})
+	}))
+
+	mux.HandleFunc("POST /api/v1/backups/restore", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.ID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id backup tidak valid"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetBackupForUser(req.ID, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "backup tidak ditemukan"})
+			return
+		}
+		site, err := store.GetWebsiteForUser(rec.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		ownerUser, err := store.GetUsernameByID(site.UserID)
+		if err != nil || ownerUser == "" {
+			ownerUser = u.Username
+		}
+
+		archivePath := rec.FilePath
+		downloadedTemp := false
+		if archivePath == "" {
+			if rec.GDriveFileID == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file backup lokal maupun Google Drive tidak tersedia"})
+				return
+			}
+			gdCfg := loadGDriveConfig(store)
+			if gdCfg.RefreshToken == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Google Drive belum terhubung"})
+				return
+			}
+			fileName := fmt.Sprintf("backup-%s-%d.tar.gz", rec.Domain, rec.ID)
+			archivePath = filepath.Join(backupdrv.BackupRootDir, rec.Domain, fileName)
+			if err := backupdrv.DownloadFromGDrive(gdCfg, rec.GDriveFileID, archivePath); err != nil {
+				writeErr(w, http.StatusBadGateway, "gagal mengunduh backup dari Google Drive", err)
+				return
+			}
+			downloadedTemp = true
+		}
+
+		var meta backupdrv.BackupMeta
+		err = agentClient.CallWithTimeout("backup.restore", map[string]any{
+			"archive_path": archivePath,
+			"domain":       site.Domain,
+			"user":         ownerUser,
+			"engine":       site.WebEngine,
+			"php_version":  site.RuntimeVersion,
+			"db_name":      rec.DBName,
+			"db_engine":    rec.DBEngine,
+		}, &meta, 10*time.Minute)
+		if downloadedTemp && rec.Destination == "gdrive" {
+			_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": archivePath}, nil)
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "restore gagal: "+err.Error(), err)
+			return
+		}
+
+		_ = store.UpdateWebsiteStatus(site.Domain, "active")
+		store.LogAudit(&u.ID, "backup.restore", site.Domain+" #"+strconv.FormatInt(rec.ID, 10), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"domain": site.Domain,
+			"meta":   meta,
+		})
+	}))
+
+	mux.HandleFunc("DELETE /api/v1/backups", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.ID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id backup tidak valid"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetBackupForUser(req.ID, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "backup tidak ditemukan"})
+			return
+		}
+		if rec.FilePath != "" {
+			_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": rec.FilePath}, nil)
+		}
+		if rec.GDriveFileID != "" {
+			gdCfg := loadGDriveConfig(store)
+			if gdCfg.RefreshToken != "" {
+				_ = backupdrv.DeleteFromGDrive(gdCfg, rec.GDriveFileID)
+			}
+		}
+		if err := store.DeleteBackupRecord(rec.ID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menghapus data backup", err)
+			return
+		}
+		store.LogAudit(&u.ID, "backup.delete", rec.Domain+" #"+strconv.FormatInt(rec.ID, 10), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/backups/download", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		idStr := r.URL.Query().Get("id")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil || id <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id tidak valid"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetBackupForUser(id, u.ID, isPrivileged(u))
+		if err != nil || rec.FilePath == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "file backup lokal tidak ditemukan"})
+			return
+		}
+		cleanPath := filepath.Clean(rec.FilePath)
+		if !strings.HasPrefix(cleanPath, backupdrv.BackupRootDir+string(filepath.Separator)) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "akses ditolak"})
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(cleanPath)))
+		http.ServeFile(w, r, cleanPath)
+	}))
+
+	mux.HandleFunc("GET /api/v1/backups/schedules", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		list, err := store.ListBackupSchedules(u.ID, isPrivileged(u))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memuat jadwal backup", err)
+			return
+		}
+		if list == nil {
+			list = []db.BackupSchedule{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": list})
+	}))
+
+	mux.HandleFunc("POST /api/v1/backups/schedules", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain      string `json:"domain"`
+			Enabled     bool   `json:"enabled"`
+			Frequency   string `json:"frequency"`
+			Scope       string `json:"scope"`
+			Destination string `json:"destination"`
+			KeepLocal   int    `json:"keep_local"`
+			KeepCloud   int    `json:"keep_cloud"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		if req.Frequency != "hourly" && req.Frequency != "daily" && req.Frequency != "weekly" {
+			req.Frequency = "daily"
+		}
+		if req.Scope != "full" && req.Scope != "files" && req.Scope != "db" {
+			req.Scope = "full"
+		}
+		if req.Destination != "local" && req.Destination != "gdrive" && req.Destination != "both" {
+			req.Destination = "local"
+		}
+		if req.KeepLocal < 0 {
+			req.KeepLocal = 0
+		}
+		if req.KeepCloud < 0 {
+			req.KeepCloud = 0
+		}
+		err = store.UpsertBackupSchedule(db.BackupSchedule{
+			UserID:      site.UserID,
+			Domain:      site.Domain,
+			Enabled:     req.Enabled,
+			Frequency:   req.Frequency,
+			Scope:       req.Scope,
+			Destination: req.Destination,
+			KeepLocal:   req.KeepLocal,
+			KeepCloud:   req.KeepCloud,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan jadwal backup", err)
+			return
+		}
+		store.LogAudit(&u.ID, "backup.schedule", site.Domain+" ("+req.Frequency+")", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/backups/gdrive", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		gdCfg := loadGDriveConfig(store)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": gdCfg.ClientID != "" && gdCfg.ClientSecret != "",
+			"connected":  gdCfg.RefreshToken != "",
+			"client_id":  gdCfg.ClientID,
+			"folder":     "NusaPanel Backups",
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/backups/gdrive/connect", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		gdCfg := loadGDriveConfig(store)
+		if strings.TrimSpace(req.ClientID) != "" {
+			gdCfg.ClientID = strings.TrimSpace(req.ClientID)
+		}
+		if strings.TrimSpace(req.ClientSecret) != "" {
+			gdCfg.ClientSecret = strings.TrimSpace(req.ClientSecret)
+		}
+		if gdCfg.ClientID == "" || gdCfg.ClientSecret == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Google Client ID dan Client Secret wajib diisi"})
+			return
+		}
+		if err := saveGDriveConfig(store, gdCfg); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan konfigurasi Google Drive", err)
+			return
+		}
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		redirectURI := fmt.Sprintf("%s://%s/api/v1/backups/gdrive/callback", scheme, r.Host)
+		state := newGDriveState(redirectURI)
+		authURL := backupdrv.GDriveAuthURL(gdCfg.ClientID, redirectURI, state)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"auth_url":     authURL,
+			"redirect_uri": redirectURI,
+		})
+	}))
+
+	mux.HandleFunc("GET /api/v1/backups/gdrive/callback", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		state := strings.TrimSpace(r.URL.Query().Get("state"))
+		errParam := strings.TrimSpace(r.URL.Query().Get("error"))
+		if errParam != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, "<h3>Google Drive OAuth dibatalkan: %s</h3><p><a href='/'>Kembali ke NusaPanel</a></p>", errParam)
+			return
+		}
+		redirectURI, ok := verifyGDriveState(state)
+		if !ok || code == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "state atau code OAuth tidak valid / kedaluwarsa"})
+			return
+		}
+		gdCfg := loadGDriveConfig(store)
+		refreshToken, err := backupdrv.ExchangeGDriveCode(gdCfg.ClientID, gdCfg.ClientSecret, code, redirectURI)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal menukar token Google Drive", err)
+			return
+		}
+		gdCfg.RefreshToken = refreshToken
+		if err := saveGDriveConfig(store, gdCfg); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan refresh token", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "backup.gdrive_connect", "connected", clientIP(r))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#f0fdf4;color:#065f46;"><h2>✅ Google Drive Terhubung ke NusaPanel!</h2><p>Tab ini akan tertutup otomatis atau Anda dapat kembali ke NusaPanel.</p><script>if(window.opener){window.opener.postMessage("nusapanel-gdrive-connected","*");window.close();}else{setTimeout(()=>location.href="/",1500);}</script></body></html>`)
+	}))
+
+	mux.HandleFunc("POST /api/v1/backups/gdrive/disconnect", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
+		gdCfg := loadGDriveConfig(store)
+		gdCfg.RefreshToken = ""
+		if err := saveGDriveConfig(store, gdCfg); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memutus Google Drive", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "backup.gdrive_disconnect", "disconnected", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	adminerTarget, _ := url.Parse("http://127.0.0.1:18444")
 	adminerProxy := httputil.NewSingleHostReverseProxy(adminerTarget)
 	adminerProxy.ModifyResponse = func(resp *http.Response) error {
@@ -1615,6 +1993,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go startBackupScheduler(ctx, store, agentClient)
 
 	go func() {
 		certPath := filepath.Join(cfg.DataDir, "ssl", "panel.crt")
@@ -1848,4 +2228,213 @@ func generateStrongPassword(length int) string {
 		b[i] = charset[randInt(int64(len(charset)))]
 	}
 	return string(b)
+}
+
+var (
+	gdriveStateMu    sync.Mutex
+	gdriveStateStore = map[string]struct {
+		redirectURI string
+		expiresAt   time.Time
+	}{}
+)
+
+func newGDriveState(redirectURI string) string {
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	st := hex.EncodeToString(buf)
+	gdriveStateMu.Lock()
+	now := time.Now()
+	for k, v := range gdriveStateStore {
+		if now.After(v.expiresAt) {
+			delete(gdriveStateStore, k)
+		}
+	}
+	gdriveStateStore[st] = struct {
+		redirectURI string
+		expiresAt   time.Time
+	}{redirectURI: redirectURI, expiresAt: now.Add(10 * time.Minute)}
+	gdriveStateMu.Unlock()
+	return st
+}
+
+func verifyGDriveState(st string) (string, bool) {
+	gdriveStateMu.Lock()
+	defer gdriveStateMu.Unlock()
+	ent, ok := gdriveStateStore[st]
+	if !ok {
+		return "", false
+	}
+	delete(gdriveStateStore, st)
+	if time.Now().After(ent.expiresAt) {
+		return "", false
+	}
+	return ent.redirectURI, true
+}
+
+func loadGDriveConfig(store *db.Store) backupdrv.GDriveConfig {
+	raw, err := store.GetSetting("gdrive_backup_config")
+	if err != nil || raw == "" {
+		return backupdrv.GDriveConfig{}
+	}
+	var cfg backupdrv.GDriveConfig
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	return cfg
+}
+
+func saveGDriveConfig(store *db.Store, cfg backupdrv.GDriveConfig) error {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return store.SetSetting("gdrive_backup_config", string(b))
+}
+
+func runBackupJob(store *db.Store, agentClient *ipc.Client, site *db.Website, ownerUser, scope, destination, dbName, dbEngine string) (*db.BackupRecord, error) {
+	var res struct {
+		ArchivePath string `json:"archive_path"`
+		FileName    string `json:"file_name"`
+		SizeBytes   int64  `json:"size_bytes"`
+	}
+	err := agentClient.CallWithTimeout("backup.create", map[string]any{
+		"domain":    site.Domain,
+		"user":      ownerUser,
+		"scope":     scope,
+		"db_name":   dbName,
+		"db_engine": dbEngine,
+	}, &res, 10*time.Minute)
+	if err != nil {
+		return nil, err
+	}
+
+	localPath := res.ArchivePath
+	gdriveFileID := ""
+	if destination == "gdrive" || destination == "both" {
+		gdCfg := loadGDriveConfig(store)
+		if gdCfg.RefreshToken == "" {
+			if destination == "gdrive" {
+				_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": res.ArchivePath}, nil)
+			}
+			return nil, errors.New("Google Drive belum terhubung")
+		}
+		fileID, err := backupdrv.UploadToGDrive(gdCfg, site.Domain, res.ArchivePath)
+		if err != nil {
+			if destination == "gdrive" {
+				_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": res.ArchivePath}, nil)
+			}
+			return nil, err
+		}
+		gdriveFileID = fileID
+		if destination == "gdrive" {
+			_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": res.ArchivePath}, nil)
+			localPath = ""
+		}
+	}
+
+	return store.CreateBackupRecord(db.BackupRecord{
+		UserID:       site.UserID,
+		Domain:       site.Domain,
+		Scope:        scope,
+		Destination:  destination,
+		FilePath:     localPath,
+		GDriveFileID: gdriveFileID,
+		SizeBytes:    res.SizeBytes,
+		DBName:       dbName,
+		DBEngine:     dbEngine,
+		Status:       "completed",
+	})
+}
+
+func pruneBackups(store *db.Store, agentClient *ipc.Client, domain string, keepLocal, keepCloud int) {
+	list, err := store.ListBackups(0, true, domain)
+	if err != nil {
+		return
+	}
+	gdCfg := loadGDriveConfig(store)
+	localCount := 0
+	cloudCount := 0
+	for _, b := range list {
+		if b.FilePath != "" {
+			localCount++
+			if keepLocal > 0 && localCount > keepLocal {
+				_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": b.FilePath}, nil)
+				if b.GDriveFileID == "" {
+					_ = store.DeleteBackupRecord(b.ID)
+					continue
+				}
+			}
+		}
+		if b.GDriveFileID != "" {
+			cloudCount++
+			if keepCloud > 0 && cloudCount > keepCloud && gdCfg.RefreshToken != "" {
+				_ = backupdrv.DeleteFromGDrive(gdCfg, b.GDriveFileID)
+				if b.FilePath == "" {
+					_ = store.DeleteBackupRecord(b.ID)
+				}
+			}
+		}
+	}
+}
+
+func startBackupScheduler(ctx context.Context, store *db.Store, agentClient *ipc.Client) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			schedules, err := store.ListBackupSchedules(0, true)
+			if err != nil {
+				continue
+			}
+			now := time.Now()
+			for _, sc := range schedules {
+				if !sc.Enabled {
+					continue
+				}
+				var interval time.Duration
+				switch sc.Frequency {
+				case "hourly":
+					interval = time.Hour
+				case "weekly":
+					interval = 7 * 24 * time.Hour
+				default:
+					interval = 24 * time.Hour
+				}
+				if sc.LastRunAt != nil && now.Sub(*sc.LastRunAt) < interval {
+					continue
+				}
+				site, err := store.GetWebsiteForUser(sc.Domain, 0, true)
+				if err != nil {
+					continue
+				}
+				ownerUser, err := store.GetUsernameByID(site.UserID)
+				if err != nil || ownerUser == "" {
+					ownerUser = "admin"
+				}
+				dbName, dbEngine := "", ""
+				if sc.Scope != "files" {
+					dbs, _ := store.ListDatabaseRecords(site.UserID, false)
+					if len(dbs) > 0 {
+						domKey := strings.ReplaceAll(strings.Split(site.Domain, ".")[0], "-", "_")
+						dbName = dbs[0].DBName
+						dbEngine = dbs[0].Engine
+						for _, d := range dbs {
+							if strings.Contains(strings.ToLower(d.DBName), strings.ToLower(domKey)) {
+								dbName = d.DBName
+								dbEngine = d.Engine
+								break
+							}
+						}
+					}
+				}
+				if _, err := runBackupJob(store, agentClient, site, ownerUser, sc.Scope, sc.Destination, dbName, dbEngine); err == nil {
+					store.MarkBackupScheduleRun(sc.Domain)
+					pruneBackups(store, agentClient, sc.Domain, sc.KeepLocal, sc.KeepCloud)
+				} else {
+					slog.Warn("scheduled backup failed", "domain", sc.Domain, "err", err)
+				}
+			}
+		}
+	}
 }
