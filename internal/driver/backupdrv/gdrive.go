@@ -152,33 +152,41 @@ func UploadToGDrive(cfg GDriveConfig, domain, localPath string) (string, error) 
 	}
 	defer f.Close()
 
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
+	pr, pwPipe := io.Pipe()
+	mw := multipart.NewWriter(pwPipe)
+	go func() {
+		defer pwPipe.Close()
+		metaPartHdr := make(textproto.MIMEHeader)
+		metaPartHdr.Set("Content-Type", "application/json; charset=UTF-8")
+		pw, err := mw.CreatePart(metaPartHdr)
+		if err != nil {
+			_ = pwPipe.CloseWithError(err)
+			return
+		}
+		metaJSON, _ := json.Marshal(map[string]any{
+			"name":    filepath.Base(localPath),
+			"parents": []string{domID},
+		})
+		if _, err := pw.Write(metaJSON); err != nil {
+			_ = pwPipe.CloseWithError(err)
+			return
+		}
 
-	metaPartHdr := make(textproto.MIMEHeader)
-	metaPartHdr.Set("Content-Type", "application/json; charset=UTF-8")
-	pw, err := mw.CreatePart(metaPartHdr)
-	if err != nil {
-		return "", err
-	}
-	metaJSON, _ := json.Marshal(map[string]any{
-		"name":    filepath.Base(localPath),
-		"parents": []string{domID},
-	})
-	_, _ = pw.Write(metaJSON)
+		filePartHdr := make(textproto.MIMEHeader)
+		filePartHdr.Set("Content-Type", "application/gzip")
+		fw, err := mw.CreatePart(filePartHdr)
+		if err != nil {
+			_ = pwPipe.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(fw, f); err != nil {
+			_ = pwPipe.CloseWithError(err)
+			return
+		}
+		_ = mw.Close()
+	}()
 
-	filePartHdr := make(textproto.MIMEHeader)
-	filePartHdr.Set("Content-Type", "application/gzip")
-	fw, err := mw.CreatePart(filePartHdr)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(fw, f); err != nil {
-		return "", err
-	}
-	_ = mw.Close()
-
-	req, _ := http.NewRequest(http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", &body)
+	req, _ := http.NewRequest(http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", pr)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "multipart/related; boundary="+mw.Boundary())
 	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
@@ -221,7 +229,7 @@ func DownloadFromGDrive(cfg GDriveConfig, fileID, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(outF, resp.Body)
+	_, copyErr := io.Copy(outF, io.LimitReader(resp.Body, 2<<30))
 	_ = outF.Close()
 	return copyErr
 }

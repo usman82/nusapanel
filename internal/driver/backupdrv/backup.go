@@ -9,12 +9,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	osuser "os/user"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const BackupRootDir = "/opt/webpanel/backups"
+
+var validDBIdent = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
 type BackupMeta struct {
 	Domain    string `json:"domain"`
@@ -37,6 +42,11 @@ func CreateBackup(domain, user, scope, dbName, dbEngine string) (string, int64, 
 	destDir := filepath.Join(BackupRootDir, domain)
 	if err := os.MkdirAll(destDir, 0o750); err != nil {
 		return "", 0, err
+	}
+	if grp, err := osuser.LookupGroup("paneluser"); err == nil {
+		if gid, err := strconv.Atoi(grp.Gid); err == nil {
+			_ = os.Chown(destDir, -1, gid)
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "nusabak-*")
@@ -83,6 +93,11 @@ func CreateBackup(domain, user, scope, dbName, dbEngine string) (string, int64, 
 		return "", 0, fmt.Errorf("tar create: %s: %w", string(out), err)
 	}
 	_ = os.Chmod(archivePath, 0o640)
+	if grp, err := osuser.LookupGroup("paneluser"); err == nil {
+		if gid, err := strconv.Atoi(grp.Gid); err == nil {
+			_ = os.Chown(archivePath, -1, gid)
+		}
+	}
 
 	st, err := os.Stat(archivePath)
 	if err != nil {
@@ -149,7 +164,9 @@ func RestoreBackup(archivePath, domain, user, fallbackDBName, fallbackDBEngine s
 
 	tr := tar.NewReader(gz)
 	const maxFiles = 50000
+	const maxTotalExtractBytes int64 = 2 << 30 // 2 GiB cap
 	count := 0
+	var totalExtracted int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -178,10 +195,14 @@ func RestoreBackup(archivePath, domain, user, fallbackDBName, fallbackDBEngine s
 			if err != nil {
 				return meta, err
 			}
-			_, copyErr := io.Copy(outF, io.LimitReader(tr, 1<<30))
+			n, copyErr := io.Copy(outF, io.LimitReader(tr, 1<<30))
 			_ = outF.Close()
 			if copyErr != nil {
 				return meta, copyErr
+			}
+			totalExtracted += n
+			if totalExtracted > maxTotalExtractBytes {
+				return meta, errors.New("backup archive exceeds total size limit")
 			}
 			continue
 		}
@@ -209,34 +230,38 @@ func RestoreBackup(archivePath, domain, user, fallbackDBName, fallbackDBEngine s
 				if err != nil {
 					return meta, err
 				}
-				_, copyErr := io.Copy(outF, io.LimitReader(tr, 512<<20))
+				n, copyErr := io.Copy(outF, io.LimitReader(tr, 512<<20))
 				_ = outF.Close()
 				if copyErr != nil {
 					return meta, copyErr
+				}
+				totalExtracted += n
+				if totalExtracted > maxTotalExtractBytes {
+					return meta, errors.New("backup archive exceeds total size limit")
 				}
 			}
 		}
 	}
 
-	if tmpSQL != "" {
-		dbName := meta.DBName
-		if dbName == "" {
-			dbName = fallbackDBName
+	if tmpSQL != "" && fallbackDBName != "" {
+		if !validDBIdent.MatchString(fallbackDBName) {
+			return meta, errors.New("invalid database identifier")
 		}
-		dbEngine := meta.DBEngine
+		dbEngine := fallbackDBEngine
 		if dbEngine == "" {
-			dbEngine = fallbackDBEngine
+			dbEngine = "mariadb"
 		}
-		if dbName != "" {
-			if err := importDatabase(dbEngine, dbName, user, tmpSQL); err != nil {
-				return meta, fmt.Errorf("restore database %s: %w", dbName, err)
-			}
+		if err := importDatabase(dbEngine, fallbackDBName, user, tmpSQL); err != nil {
+			return meta, fmt.Errorf("restore database %s: %w", fallbackDBName, err)
 		}
 	}
 	return meta, nil
 }
 
 func importDatabase(engine, dbName, sysUser, sqlPath string) error {
+	if !validDBIdent.MatchString(dbName) {
+		return errors.New("invalid database identifier")
+	}
 	f, err := os.Open(sqlPath)
 	if err != nil {
 		return err
@@ -245,8 +270,15 @@ func importDatabase(engine, dbName, sysUser, sqlPath string) error {
 
 	switch engine {
 	case "postgresql":
+		raw, err := io.ReadAll(io.LimitReader(f, 512<<20))
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), `\!`) {
+			return errors.New("unsafe psql meta-command detected in SQL dump")
+		}
 		cmd := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", dbName)
-		cmd.Stdin = f
+		cmd.Stdin = strings.NewReader(string(raw))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("psql restore: %s: %w", string(out), err)
 		}

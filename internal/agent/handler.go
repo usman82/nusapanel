@@ -327,6 +327,18 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			return ipc.Response{ID: req.ID, OK: false, Error: "PHP CLI tidak ditemukan untuk menjalankan Adminer (install PHP 8.2+ dulu)"}
 		}
 		cmd := exec.Command(phpBin, "-S", "127.0.0.1:18444", "-t", "/opt/webpanel/adminer")
+		for _, unprivUser := range []string{"www-data", "apache", "paneluser", "nobody"} {
+			if u, err := user.Lookup(unprivUser); err == nil {
+				uid, uerr := strconv.ParseUint(u.Uid, 10, 32)
+				gid, gerr := strconv.ParseUint(u.Gid, 10, 32)
+				if uerr == nil && gerr == nil && uid != 0 {
+					cmd.SysProcAttr = &syscall.SysProcAttr{
+						Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
+					}
+					break
+				}
+			}
+		}
 		if err := cmd.Start(); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}

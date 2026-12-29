@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"math/big"
@@ -1674,7 +1675,7 @@ func main() {
 
 		rec, err := runBackupJob(store, agentClient, site, ownerUser, req.Scope, req.Destination, dbName, dbEngine)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, "backup gagal: "+err.Error(), err)
+			writeErr(w, http.StatusBadGateway, "backup gagal", err)
 			return
 		}
 		store.LogAudit(&u.ID, "backup.create", site.Domain+" ("+req.Scope+"/"+req.Destination+")", clientIP(r))
@@ -1740,7 +1741,7 @@ func main() {
 			_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": archivePath}, nil)
 		}
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, "restore gagal: "+err.Error(), err)
+			writeErr(w, http.StatusBadGateway, "restore gagal", err)
 			return
 		}
 
@@ -1872,7 +1873,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
-	mux.HandleFunc("GET /api/v1/backups/gdrive", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v1/backups/gdrive", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
 		gdCfg := loadGDriveConfig(store)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"configured": gdCfg.ClientID != "" && gdCfg.ClientSecret != "",
@@ -1926,7 +1927,7 @@ func main() {
 		errParam := strings.TrimSpace(r.URL.Query().Get("error"))
 		if errParam != "" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = fmt.Fprintf(w, "<h3>Google Drive OAuth dibatalkan: %s</h3><p><a href='/'>Kembali ke NusaPanel</a></p>", errParam)
+			_, _ = fmt.Fprintf(w, "<h3>Google Drive OAuth dibatalkan: %s</h3><p><a href='/'>Kembali ke NusaPanel</a></p>", html.EscapeString(errParam))
 			return
 		}
 		redirectURI, ok := verifyGDriveState(state)
@@ -1948,7 +1949,7 @@ func main() {
 		u := auth.UserFromContext(r.Context())
 		store.LogAudit(&u.ID, "backup.gdrive_connect", "connected", clientIP(r))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#f0fdf4;color:#065f46;"><h2>✅ Google Drive Terhubung ke NusaPanel!</h2><p>Tab ini akan tertutup otomatis atau Anda dapat kembali ke NusaPanel.</p><script>if(window.opener){window.opener.postMessage("nusapanel-gdrive-connected","*");window.close();}else{setTimeout(()=>location.href="/",1500);}</script></body></html>`)
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#f0fdf4;color:#065f46;"><h2>✅ Google Drive Terhubung ke NusaPanel!</h2><p>Tab ini akan tertutup otomatis atau Anda dapat kembali ke NusaPanel.</p><script>if(window.opener){window.opener.postMessage("nusapanel-gdrive-connected",window.location.origin);window.close();}else{setTimeout(()=>location.href="/",1500);}</script></body></html>`)
 	}))
 
 	mux.HandleFunc("POST /api/v1/backups/gdrive/disconnect", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
@@ -2090,6 +2091,7 @@ func loadLoginSecurity(store *db.Store) loginSecurityConfig {
 type challengeEntry struct {
 	answerHash string
 	expiresAt  time.Time
+	attempts   int
 }
 
 var (
@@ -2211,13 +2213,25 @@ func newResetCode(email string) string {
 func verifyResetCode(email, code string) bool {
 	key := strings.ToLower(strings.TrimSpace(email))
 	resetMu.Lock()
+	defer resetMu.Unlock()
 	ent, ok := resetStore[key]
-	if ok && time.Now().Before(ent.expiresAt) && ent.answerHash == sha256Hex(strings.TrimSpace(code)) {
+	if !ok {
+		return false
+	}
+	if time.Now().After(ent.expiresAt) {
 		delete(resetStore, key)
-		resetMu.Unlock()
+		return false
+	}
+	if ent.answerHash == sha256Hex(strings.TrimSpace(code)) {
+		delete(resetStore, key)
 		return true
 	}
-	resetMu.Unlock()
+	ent.attempts++
+	if ent.attempts >= 5 {
+		delete(resetStore, key)
+	} else {
+		resetStore[key] = ent
+	}
 	return false
 }
 
@@ -2314,7 +2328,7 @@ func runBackupJob(store *db.Store, agentClient *ipc.Client, site *db.Website, ow
 			if destination == "gdrive" {
 				_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": res.ArchivePath}, nil)
 			}
-			return nil, errors.New("Google Drive belum terhubung")
+			return nil, errors.New("google drive belum terhubung")
 		}
 		fileID, err := backupdrv.UploadToGDrive(gdCfg, site.Domain, res.ArchivePath)
 		if err != nil {

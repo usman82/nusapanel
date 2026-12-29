@@ -201,8 +201,11 @@ func (s *Store) GetUsernameByID(userID int64) (string, error) {
 }
 
 func (s *Store) UpdateUserPassword(userID int64, passwordHash string) error {
-	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
-	return err
+	if _, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
+	return nil
 }
 
 func (s *Store) ListUsers() ([]User, error) {
@@ -671,6 +674,9 @@ func (s *Store) ListBackups(userID int64, isAdmin bool, domain string) ([]Backup
 			return nil, err
 		}
 		list = append(list, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return list, nil
 }
