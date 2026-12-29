@@ -228,7 +228,24 @@ export default function App() {
   const [busyKey, setBusyKey] = useState('')
   const [siteAutoDB, setSiteAutoDB] = useState(false)
   const [siteAutoApp, setSiteAutoApp] = useState('')
+  const [siteOwnerId, setSiteOwnerId] = useState('')
   const [siteResultModal, setSiteResultModal] = useState(null)
+
+  // Domain Access Control (Multi-User)
+  const [membersModalDomain, setMembersModalDomain] = useState('')
+  const [websiteMembers, setWebsiteMembers] = useState([])
+  const [newMemberUsername, setNewMemberUsername] = useState('')
+  const [newMemberRole, setNewMemberRole] = useState('editor')
+  const [memberMsg, setMemberMsg] = useState('')
+
+  // Self Password & Modern UI Modals / Toasts
+  const [showPassModal, setShowPassModal] = useState(false)
+  const [oldSelfPass, setOldSelfPass] = useState('')
+  const [newSelfPass, setNewSelfPass] = useState('')
+  const [selfPassMsg, setSelfPassMsg] = useState('')
+  const [toasts, setToasts] = useState([])
+  const [uiDialog, setUiDialog] = useState(null)
+  const [uiDialogInput, setUiDialogInput] = useState('')
 
   // PHP Extensions
   const [phpExts, setPhpExts] = useState([])
@@ -480,6 +497,7 @@ export default function App() {
     if (active === 'users') loadUsers()
     if (active === 'websites' || active === 'ssl') {
       loadWebsites()
+      if (user?.role === 'superadmin') loadUsers()
       if (active === 'ssl') loadPanelSslStatus()
     }
     if (active === 'services') {
@@ -647,6 +665,88 @@ export default function App() {
   }
 
   // Website handlers
+  function pushToast(type, message) {
+    const id = Date.now() + Math.random()
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }])
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 4200)
+  }
+
+  function askConfirm(title, message, danger = true) {
+    return new Promise((resolve) => {
+      setUiDialog({ kind: 'confirm', title, message, danger, resolve })
+    })
+  }
+
+  async function openMembersModal(domain) {
+    setMembersModalDomain(domain)
+    setMemberMsg('')
+    setNewMemberUsername('')
+    setWebsiteMembers([])
+    if (user?.role === 'superadmin' && usersList.length === 0) loadUsers()
+    try {
+      const res = await apiFetch(`/api/v1/websites/members?domain=${encodeURIComponent(domain)}`)
+      if (res.ok) {
+        const d = await res.json()
+        setWebsiteMembers(d.members || [])
+      }
+    } catch {}
+  }
+
+  async function handleAddWebsiteMember(e) {
+    e.preventDefault()
+    if (!membersModalDomain || !newMemberUsername.trim()) return
+    await withBusy('member.add', async () => {
+      setMemberMsg('')
+      const res = await apiFetch('/api/v1/websites/members', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: membersModalDomain, username: newMemberUsername.trim(), role: newMemberRole }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setMemberMsg('❌ ' + (data.error || 'Gagal menambah akses'))
+      setNewMemberUsername('')
+      setMemberMsg('✅ Akses user ditambahkan')
+      pushToast('success', `Akses ${membersModalDomain} diberikan ke ${newMemberUsername.trim()}`)
+      openMembersModal(membersModalDomain)
+    })
+  }
+
+  async function handleRemoveWebsiteMember(domain, uid) {
+    const ok = await askConfirm('Cabut Akses User', `Cabut hak akses user ini dari domain ${domain}?`, true)
+    if (!ok) return
+    await withBusy(`member.del.${uid}`, async () => {
+      const res = await apiFetch('/api/v1/websites/members', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, user_id: uid }),
+      })
+      if (res.ok) {
+        pushToast('success', `Akses user pada ${domain} dicabut`)
+        openMembersModal(domain)
+      }
+    })
+  }
+
+  async function handleSelfChangePassword(e) {
+    e.preventDefault()
+    await withBusy('account.pass', async () => {
+      setSelfPassMsg('')
+      const res = await apiFetch('/api/v1/account/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ old_password: oldSelfPass, new_password: newSelfPass }),
+      })
+      const data = await res.json()
+      if (!res.ok) return setSelfPassMsg('❌ ' + (data.error || 'Gagal mengubah password'))
+      setOldSelfPass('')
+      setNewSelfPass('')
+      setShowPassModal(false)
+      pushToast('success', 'Password berhasil diperbarui. Sesi lama telah diinvalidasi.')
+    })
+  }
+
   async function handleCreateWebsite(e) {
     e.preventDefault()
     await withBusy('website.create', async () => {
@@ -660,6 +760,7 @@ export default function App() {
           runtime_type: siteRuntime,
           runtime_version: siteRuntimeVer,
           proxy_port: Number(siteProxyPort) || 0,
+          owner_user_id: Number(siteOwnerId) || 0,
         }),
       })
       const data = await res.json()
@@ -715,7 +816,8 @@ export default function App() {
   }
 
   async function handleDeleteWebsite(domain, engine) {
-    if (!window.confirm(`Hapus website ${domain}?`)) return
+    const ok = await askConfirm('Hapus Website', `Hapus website ${domain} beserta konfigurasi virtual host-nya?`, true)
+    if (!ok) return
     await withBusy(`site.del.${domain}`, async () => {
       const res = await apiFetch('/api/v1/websites', {
         method: 'DELETE',
@@ -725,6 +827,7 @@ export default function App() {
       if (res.ok) {
         if (managedSite?.domain === domain) setManagedSite(null)
         setSiteMsg(`Website ${domain} dihapus`)
+        pushToast('success', `Website ${domain} berhasil dihapus`)
         loadWebsites()
         loadInsights()
       }
@@ -1334,7 +1437,12 @@ export default function App() {
 
   async function handleRestoreBackup(b) {
     const label = b.file_path ? b.file_path.split('/').pop() : `backup-${b.domain}.tar.gz`
-    if (!confirm(`Restore backup ${label} ke domain ${b.domain}?\n\nFile public_html & database akan dipulihkan dan web + database otomatis diaktifkan.`)) return
+    const ok = await askConfirm(
+      'Restore Backup Domain',
+      `Pulihkan backup ${label} ke domain ${b.domain}? File public_html & database akan dipulihkan dan website + database otomatis diaktifkan.`,
+      false
+    )
+    if (!ok) return
     await withBusy(`backup.restore.${b.id}`, async () => {
       setBackupMsg('')
       const res = await apiFetch('/api/v1/backups/restore', {
@@ -1343,15 +1451,20 @@ export default function App() {
         body: JSON.stringify({ id: b.id }),
       })
       const data = await res.json()
-      if (!res.ok) return setBackupMsg(data.error || 'Restore gagal')
+      if (!res.ok) {
+        pushToast('error', data.error || 'Restore gagal')
+        return setBackupMsg('❌ ' + (data.error || 'Restore gagal'))
+      }
       setBackupMsg(`✅ Restore ${b.domain} berhasil! Website & database telah aktif kembali.`)
+      pushToast('success', `Restore ${b.domain} berhasil!`)
       loadWebsites()
     })
   }
 
   async function handleDeleteBackup(b) {
     const label = b.file_path ? b.file_path.split('/').pop() : `backup-${b.domain}.tar.gz`
-    if (!confirm(`Hapus backup ${label} (${b.domain})?`)) return
+    const ok = await askConfirm('Hapus Backup', `Hapus arsip backup ${label} (${b.domain})?`, true)
+    if (!ok) return
     await withBusy(`backup.del.${b.id}`, async () => {
       setBackupMsg('')
       const res = await apiFetch('/api/v1/backups', {
@@ -1360,8 +1473,12 @@ export default function App() {
         body: JSON.stringify({ id: b.id }),
       })
       const data = await res.json()
-      if (!res.ok) return setBackupMsg(data.error || 'Gagal menghapus backup')
+      if (!res.ok) {
+        pushToast('error', data.error || 'Gagal menghapus backup')
+        return setBackupMsg('❌ ' + (data.error || 'Gagal menghapus backup'))
+      }
       setBackupMsg(`Backup #${b.id} (${b.domain}) dihapus.`)
+      pushToast('success', `Backup ${b.domain} dihapus`)
       loadBackups(backupFilterDomain)
     })
   }
@@ -1770,12 +1887,26 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-1.5">
-          <div className="text-[11px] text-slate-600 px-2 flex items-center justify-between">
-            <span className="font-medium">{user.username} ({user.role})</span>
-            <button onClick={handleLogout} className="text-slate-400 hover:text-rose-600" title="Keluar">
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+        <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-2">
+          <div className="text-[11px] text-slate-600 px-2 flex items-center justify-between gap-1">
+            <span className="font-semibold truncate">{user.username} <span className="text-[10px] font-normal text-slate-400">({user.role})</span></span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => { setSelfPassMsg(''); setShowPassModal(true) }}
+                title="Ubah Password Akun"
+                className="p-1.5 rounded-lg bg-white/80 border border-slate-200 text-slate-600 hover:text-emerald-700 hover:border-emerald-300 transition"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+              </button>
+              <button onClick={handleLogout} className="p-1.5 rounded-lg bg-white/80 border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 transition" title="Keluar">
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
+            <span>NusaPanel v1.0.22</span>
+            <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
             <Lock className="w-3 h-3" />
@@ -1945,6 +2076,17 @@ export default function App() {
                     <input type="number" placeholder="Port App (3000)" value={siteProxyPort} onChange={(e) => setSiteProxyPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
                   ) : <div />}
                 </div>
+                {user?.role === 'superadmin' && usersList.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-500 font-medium">Pemilik Akun:</span>
+                    <select value={siteOwnerId} onChange={(e) => setSiteOwnerId(e.target.value)} className="glass-input rounded-xl px-3 py-1.5 text-xs text-slate-800">
+                      <option value="">Akun Sendiri ({user.username})</option>
+                      {usersList.filter((usr) => usr.id !== user.id).map((usr) => (
+                        <option key={usr.id} value={usr.id}>{usr.username} ({usr.role})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
                   <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
                     <input
@@ -2004,6 +2146,9 @@ export default function App() {
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button onClick={() => { setManagedSite(w); setSiteTab('overview'); setSslMsg('') }} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-white font-semibold">Manage</button>
+                          <button onClick={() => openMembersModal(w.domain)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium" title="Berikan hak akses domain ini ke user lain">
+                            <Users className="w-3.5 h-3.5" /> Akses
+                          </button>
                           <button onClick={() => { setActive('files'); loadFiles(`${w.domain}/public_html`) }} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50">Filemanager</button>
                           <button onClick={() => handleToggleSiteStatus(w)} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50">{w.status === 'active' ? 'Suspend' : 'Activate'}</button>
                           <button onClick={() => handleDeleteWebsite(w.domain, w.web_engine)} className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100">Delete</button>
@@ -3485,6 +3630,131 @@ export default function App() {
               <button onClick={() => setSiteResultModal(null)} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">Selesai</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal Kelola Akses User per Domain */}
+      {membersModalDomain && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-lg rounded-3xl p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Kelola Akses User — {membersModalDomain}</h2>
+                <p className="text-xs text-slate-500 mt-0.5">User yang ditambahkan di sini dapat melihat & mengelola domain ini tanpa mengakses domain lain.</p>
+              </div>
+              <button onClick={() => setMembersModalDomain('')} className="text-xs px-3 py-1 rounded-xl border border-slate-200 bg-white text-slate-600">Tutup</button>
+            </div>
+            {memberMsg && (
+              <div className={`text-xs px-3 py-2 rounded-xl border ${memberMsg.startsWith('❌') ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                {memberMsg}
+              </div>
+            )}
+            <form onSubmit={handleAddWebsiteMember} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                placeholder="Username user (mis. budi)"
+                value={newMemberUsername}
+                onChange={(e) => setNewMemberUsername(e.target.value)}
+                required
+                className="glass-input flex-1 min-w-[160px] rounded-xl px-3 py-2 text-xs text-slate-800"
+              />
+              <select value={newMemberRole} onChange={(e) => setNewMemberRole(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                <option value="editor">Editor (Kelola & Backup)</option>
+                <option value="viewer">Viewer (Lihat saja)</option>
+              </select>
+              <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2">
+                Tambah Akses
+              </button>
+            </form>
+            <div className="rounded-xl border border-slate-200 bg-white/85 divide-y divide-slate-100 max-h-56 overflow-y-auto">
+              {websiteMembers.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400">Belum ada kolaborator yang diberi akses ke domain ini.</div>
+              ) : websiteMembers.map((m) => (
+                <div key={m.id} className="flex items-center justify-between px-3.5 py-2.5 text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-800">{m.username}</span>
+                    <span className="text-slate-400 ml-2">{m.email}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold uppercase">{m.role}</span>
+                    <button type="button" onClick={() => handleRemoveWebsiteMember(membersModalDomain, m.user_id)} className="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-[11px]">
+                      Cabut
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Ubah Password Akun Sendiri */}
+      {showPassModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+          <form onSubmit={handleSelfChangePassword} className="glass-panel w-full max-w-sm rounded-3xl p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Ubah Password Akun</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Akun: {user.username}</p>
+              </div>
+              <button type="button" onClick={() => setShowPassModal(false)} className="text-xs px-3 py-1 rounded-xl border border-slate-200 bg-white text-slate-600">Tutup</button>
+            </div>
+            {selfPassMsg && (
+              <div className="text-xs px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700">{selfPassMsg}</div>
+            )}
+            <div className="space-y-3">
+              <input type="password" placeholder="Password saat ini" value={oldSelfPass} onChange={(e) => setOldSelfPass(e.target.value)} required className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+              <input type="password" placeholder="Password baru (min 8 karakter)" value={newSelfPass} onChange={(e) => setNewSelfPass(e.target.value)} required minLength={8} className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowPassModal(false)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Batal</button>
+              <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">Simpan Password</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modern Glassmorphism Confirm Dialog (pengganti window.confirm bawaan browser) */}
+      {uiDialog && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-md rounded-3xl p-6 space-y-4 animate-toast">
+            <h2 className="text-base font-bold text-slate-900">{uiDialog.title}</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">{uiDialog.message}</p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => { const r = uiDialog.resolve; setUiDialog(null); r(false) }}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => { const r = uiDialog.resolve; setUiDialog(null); r(true) }}
+                className={`rounded-xl px-5 py-2 text-xs font-semibold text-white ${uiDialog.danger ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'}`}
+              >
+                Lanjutkan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Glass Toast Notifications */}
+      {toasts.length > 0 && (
+        <div className="fixed top-5 right-5 z-[70] space-y-2 max-w-xs w-full pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`animate-toast pointer-events-auto rounded-2xl px-4 py-3 text-xs font-medium shadow-lg backdrop-blur-xl border ${
+                t.type === 'error'
+                  ? 'bg-rose-50/95 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50/95 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              {t.message}
+            </div>
+          ))}
         </div>
       )}
     </div>

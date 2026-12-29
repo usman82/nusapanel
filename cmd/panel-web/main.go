@@ -634,6 +634,7 @@ func main() {
 			RuntimeType    string `json:"runtime_type"`
 			RuntimeVersion string `json:"runtime_version"`
 			ProxyPort      int    `json:"proxy_port"`
+			OwnerUserID    int64  `json:"owner_user_id"`
 		}
 		if err := decodeJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -653,6 +654,17 @@ func main() {
 			req.RuntimeVersion = "8.3"
 		}
 		u := auth.UserFromContext(r.Context())
+		targetUID := u.ID
+		targetUsername := u.Username
+		if req.OwnerUserID > 0 && isPrivileged(u) && req.OwnerUserID != u.ID {
+			if uname, err := store.GetUsernameByID(req.OwnerUserID); err == nil && uname != "" {
+				targetUID = req.OwnerUserID
+				targetUsername = uname
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pemilik user tidak ditemukan"})
+				return
+			}
+		}
 		if existing, _ := store.GetWebsiteForUser(req.Domain, u.ID, true); existing != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "domain already registered"})
 			return
@@ -660,7 +672,7 @@ func main() {
 		var agentRes map[string]any
 		err := agentClient.Call("vhost.create", ipc.CreateVhostParams{
 			Domain:         req.Domain,
-			User:           u.Username,
+			User:           targetUsername,
 			Engine:         req.Engine,
 			Runtime:        req.RuntimeType,
 			RuntimeVersion: req.RuntimeVersion,
@@ -671,13 +683,131 @@ func main() {
 			return
 		}
 		docRoot, _ := agentRes["doc_root"].(string)
-		site, err := store.CreateWebsite(u.ID, req.Domain, docRoot, req.Engine, req.RuntimeType, req.RuntimeVersion)
+		site, err := store.CreateWebsite(targetUID, req.Domain, docRoot, req.Engine, req.RuntimeType, req.RuntimeVersion)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "failed to save website", err)
 			return
 		}
 		store.LogAudit(&u.ID, "website.create", req.Domain, clientIP(r))
 		writeJSON(w, http.StatusCreated, map[string]any{"website": site})
+	}))
+
+	mux.HandleFunc("GET /api/v1/websites/members", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		if !isPrivileged(u) && site.UserID != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "hanya pemilik atau superadmin yang dapat melihat akses user"})
+			return
+		}
+		members, err := store.ListWebsiteMembers(site.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memuat akses user", err)
+			return
+		}
+		if members == nil {
+			members = []db.WebsiteMember{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"members": members})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites/members", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain   string `json:"domain"`
+			Username string `json:"username"`
+			Role     string `json:"role"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		if !isPrivileged(u) && site.UserID != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "hanya pemilik atau superadmin yang dapat memberi akses"})
+			return
+		}
+		targetUser, err := store.GetUserByUsername(strings.TrimSpace(req.Username))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "user tidak ditemukan"})
+			return
+		}
+		if targetUser.ID == site.UserID {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "user tersebut sudah menjadi pemilik domain"})
+			return
+		}
+		if err := store.AddWebsiteMember(site.ID, targetUser.ID, req.Role); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menambah akses user", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.member_add", site.Domain+" -> "+targetUser.Username, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("DELETE /api/v1/websites/members", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain string `json:"domain"`
+			UserID int64  `json:"user_id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.UserID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "domain dan user_id wajib diisi"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		if !isPrivileged(u) && site.UserID != u.ID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "hanya pemilik atau superadmin yang dapat mencabut akses"})
+			return
+		}
+		if err := store.RemoveWebsiteMember(site.ID, req.UserID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal mencabut akses user", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.member_remove", fmt.Sprintf("%s user#%d", site.Domain, req.UserID), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/account/password", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OldPassword string `json:"old_password"`
+			NewPassword string `json:"new_password"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if len(req.NewPassword) < 8 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "password baru minimal 8 karakter"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		if !auth.CheckPassword(u.PasswordHash, req.OldPassword) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "password lama salah"})
+			return
+		}
+		hash, err := auth.HashPassword(req.NewPassword)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memproses password", err)
+			return
+		}
+		if err := store.UpdateUserPassword(u.ID, hash); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan password", err)
+			return
+		}
+		store.LogAudit(&u.ID, "account.password_change", u.Username, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
 	mux.HandleFunc("DELETE /api/v1/websites", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -1317,8 +1447,13 @@ func main() {
 
 	mux.HandleFunc("GET /api/v1/files", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := auth.UserFromContext(r.Context())
+		targetUser, relPath, ok := resolveFileTarget(store, u, r.URL.Query().Get("domain"), r.URL.Query().Get("path"))
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "akses domain ditolak"})
+			return
+		}
 		var res map[string]any
-		if err := agentClient.Call("file.list", map[string]any{"user": u.Username, "rel_path": r.URL.Query().Get("path")}, &res); err != nil {
+		if err := agentClient.Call("file.list", map[string]any{"user": targetUser, "rel_path": relPath}, &res); err != nil {
 			writeErr(w, http.StatusBadGateway, "failed to list directory", err)
 			return
 		}
@@ -1327,8 +1462,13 @@ func main() {
 
 	mux.HandleFunc("GET /api/v1/files/read", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := auth.UserFromContext(r.Context())
+		targetUser, relPath, ok := resolveFileTarget(store, u, r.URL.Query().Get("domain"), r.URL.Query().Get("path"))
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "akses domain ditolak"})
+			return
+		}
 		var res map[string]any
-		if err := agentClient.Call("file.read", map[string]any{"user": u.Username, "rel_path": r.URL.Query().Get("path")}, &res); err != nil {
+		if err := agentClient.Call("file.read", map[string]any{"user": targetUser, "rel_path": relPath}, &res); err != nil {
 			writeErr(w, http.StatusBadGateway, "failed to read file", err)
 			return
 		}
@@ -2464,4 +2604,24 @@ func startBackupScheduler(ctx context.Context, store *db.Store, agentClient *ipc
 			}
 		}
 	}
+}
+
+func resolveFileTarget(store *db.Store, u *db.User, domain, relPath string) (string, string, bool) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return u.Username, relPath, true
+	}
+	site, err := store.GetWebsiteForUser(domain, u.ID, isPrivileged(u))
+	if err != nil {
+		return "", "", false
+	}
+	ownerUser, err := store.GetUsernameByID(site.UserID)
+	if err != nil || ownerUser == "" {
+		ownerUser = u.Username
+	}
+	cleanSub := strings.TrimLeft(filepath.ToSlash(filepath.Clean("/"+relPath)), "/")
+	if cleanSub == "" || cleanSub == "." {
+		return ownerUser, site.Domain, true
+	}
+	return ownerUser, site.Domain + "/" + cleanSub, true
 }

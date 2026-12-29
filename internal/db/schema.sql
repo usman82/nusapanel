@@ -123,6 +123,16 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS website_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    website_id INTEGER NOT NULL REFERENCES websites(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'editor',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(website_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_website_members_user ON website_members(user_id);
+
 -- Default ACL Seed
 INSERT OR IGNORE INTO acl_permissions (role, permission_key) VALUES
     ('superadmin', '*'),

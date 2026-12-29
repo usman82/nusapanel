@@ -266,7 +266,7 @@ func (s *Store) GetWebsiteForUser(domain string, userID int64, isAdmin bool) (*W
 	if isAdmin {
 		err = s.db.QueryRow(base, domain).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
 	} else {
-		err = s.db.QueryRow(base+` AND user_id = ?`, domain, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, domain, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -284,7 +284,7 @@ func (s *Store) GetWebsiteByIDForUser(id, userID int64, isAdmin bool) (*Website,
 	if isAdmin {
 		err = s.db.QueryRow(base, id).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
 	} else {
-		err = s.db.QueryRow(base+` AND user_id = ?`, id, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, id, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -301,7 +301,7 @@ func (s *Store) ListWebsites(userID int64, isAdmin bool) ([]Website, error) {
 	if isAdmin {
 		rows, err = s.db.Query(query + ` ORDER BY id DESC LIMIT 500`)
 	} else {
-		rows, err = s.db.Query(query+` WHERE user_id = ? ORDER BY id DESC LIMIT 500`, userID)
+		rows, err = s.db.Query(query+` WHERE (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?)) ORDER BY id DESC LIMIT 500`, userID, userID)
 	}
 	if err != nil {
 		return nil, err
@@ -654,8 +654,8 @@ func (s *Store) ListBackups(userID int64, isAdmin bool, domain string) ([]Backup
 	q := `SELECT id, user_id, domain, scope, db_name, db_engine, file_path, size_bytes, destination, gdrive_file_id, status, created_at FROM backups WHERE 1=1`
 	var args []any
 	if !isAdmin {
-		q += ` AND user_id = ?`
-		args = append(args, userID)
+		q += ` AND (user_id = ? OR domain IN (SELECT w.domain FROM websites w JOIN website_members m ON m.website_id = w.id WHERE m.user_id = ?))`
+		args = append(args, userID, userID)
 	}
 	if domain != "" {
 		q += ` AND domain = ?`
@@ -688,7 +688,7 @@ func (s *Store) GetBackupForUser(id int64, userID int64, isAdmin bool) (*BackupR
 	if isAdmin {
 		err = s.db.QueryRow(q, id).Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt)
 	} else {
-		err = s.db.QueryRow(q+` AND user_id = ?`, id, userID).Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt)
+		err = s.db.QueryRow(q+` AND (user_id = ? OR domain IN (SELECT w.domain FROM websites w JOIN website_members m ON m.website_id = w.id WHERE m.user_id = ?))`, id, userID, userID).Scan(&b.ID, &b.UserID, &b.Domain, &b.Scope, &b.DBName, &b.DBEngine, &b.FilePath, &b.SizeBytes, &b.Destination, &b.GDriveFileID, &b.Status, &b.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -752,4 +752,54 @@ func (s *Store) ListBackupSchedules(userID int64, isAdmin bool) ([]BackupSchedul
 
 func (s *Store) MarkBackupScheduleRun(domain string) {
 	_, _ = s.db.Exec(`UPDATE backup_schedules SET last_run_at = CURRENT_TIMESTAMP WHERE domain = ?`, domain)
+}
+
+type WebsiteMember struct {
+	ID        int64     `json:"id"`
+	WebsiteID int64     `json:"website_id"`
+	UserID    int64     `json:"user_id"`
+	Username  string    `json:"username"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (s *Store) ListWebsiteMembers(websiteID int64) ([]WebsiteMember, error) {
+	rows, err := s.db.Query(`
+		SELECT m.id, m.website_id, m.user_id, u.username, u.email, m.role, m.created_at
+		FROM website_members m
+		JOIN users u ON u.id = m.user_id
+		WHERE m.website_id = ?
+		ORDER BY m.id DESC LIMIT 100`, websiteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []WebsiteMember
+	for rows.Next() {
+		var m WebsiteMember
+		if err := rows.Scan(&m.ID, &m.WebsiteID, &m.UserID, &m.Username, &m.Email, &m.Role, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) AddWebsiteMember(websiteID, userID int64, role string) error {
+	if role != "editor" && role != "viewer" {
+		role = "editor"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO website_members (website_id, user_id, role)
+		VALUES (?, ?, ?)
+		ON CONFLICT(website_id, user_id) DO UPDATE SET role = excluded.role`,
+		websiteID, userID, role,
+	)
+	return err
+}
+
+func (s *Store) RemoveWebsiteMember(websiteID, userID int64) error {
+	_, err := s.db.Exec(`DELETE FROM website_members WHERE website_id = ? AND user_id = ?`, websiteID, userID)
+	return err
 }
