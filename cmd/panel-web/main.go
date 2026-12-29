@@ -1303,12 +1303,38 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid rule id required"})
 			return
 		}
+		if rules, err := store.ListFirewallRules(); err == nil {
+			for _, rl := range rules {
+				if rl.ID == req.ID && rl.RuleType == "ip" && rl.Action == "block" {
+					_ = agentClient.Call("fw.unblock_ip", map[string]any{"backend": rl.Backend, "ip": rl.Target}, nil)
+					break
+				}
+			}
+		}
 		if err := store.DeleteFirewallRule(req.ID); err != nil {
 			writeErr(w, http.StatusInternalServerError, "database error", err)
 			return
 		}
 		u := auth.UserFromContext(r.Context())
 		store.LogAudit(&u.ID, "firewall.delete_rule", fmt.Sprintf("%d", req.ID), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/firewall/unblock-ip", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || !isValidIPOrCIDR(req.IP) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "IP tidak valid"})
+			return
+		}
+		if err := agentClient.Call("fw.unblock_ip", req, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal unblock IP di firewall", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.unblock_ip", strings.TrimSpace(req.IP), clientIP(r))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
@@ -2012,7 +2038,7 @@ func main() {
 
 		analysis, err := runAISecurityAnalysis(r.Context(), aiCfg, sb.String())
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, "analisa AI gagal", err)
+			writeErr(w, http.StatusBadGateway, "analisa AI gagal: "+err.Error(), err)
 			return
 		}
 		structured := parseAISecurityJSON(analysis)

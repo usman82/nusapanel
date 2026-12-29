@@ -1767,6 +1767,21 @@ export default function App() {
     })
   }
 
+  async function handleUnblockFwIP() {
+    if (!fwIP.trim()) return
+    await withBusy('fw.unblock', async () => {
+      setFwMsg('')
+      const res = await apiFetch('/api/v1/firewall/unblock-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: fwBackend, ip: fwIP.trim() }),
+      })
+      const data = await res.json()
+      setFwMsg(res.ok ? `Blokir IP ${fwIP} dilepas dari ${fwBackend}` : data.error || 'Gagal unblock IP')
+      loadFirewallRules()
+    })
+  }
+
   async function handleWhitelistIP() {
     await withBusy('fw.wl', async () => {
       const res = await apiFetch('/api/v1/firewall/whitelist', {
@@ -2114,7 +2129,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.29</span>
+            <span>NusaPanel v1.0.30</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3466,6 +3481,7 @@ export default function App() {
                 <div className="flex gap-2">
                   <button type="button" onClick={handleWhitelistIP} className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Whitelist IP</button>
                   <button type="submit" className="rounded-xl bg-rose-600 text-white font-semibold text-xs px-4 py-2">Blokir IP</button>
+                  <button type="button" onClick={handleUnblockFwIP} className="rounded-xl bg-sky-600 text-white font-semibold text-xs px-4 py-2">Unblock IP</button>
                 </div>
               </form>
             </div>

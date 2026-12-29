@@ -868,6 +868,23 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "fw.unblock_ip":
+		var p struct {
+			Backend string `json:"backend"`
+			IP      string `json:"ip"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		var fw fwdrv.FirewallDriver = r.fwd
+		if p.Backend == "csf" {
+			fw = r.csf
+		}
+		if err := fw.UnblockIP(p.IP); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	case "fw.apply_defaults":
 		var p struct {
 			Backend string `json:"backend"`
