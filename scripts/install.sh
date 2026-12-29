@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# NusaPanel 1-Command Installer (AlmaLinux 9+ & Ubuntu 22.04+)
+# NusaPanel 1-Command Installer (RHEL/Alma/Rocky/CentOS 9+ & Ubuntu 22.04+ / Debian 12+)
 # Repo: https://github.com/usman82/nusapanel
 
 REPO_SLUG="${NUSAPANEL_REPO:-usman82/nusapanel}"
@@ -20,9 +20,9 @@ source /etc/os-release
 echo "Terdeteksi OS: ${ID:-unknown} ${VERSION_ID:-unknown}"
 
 case "${ID:-}" in
-  almalinux)
+  almalinux|rocky|centos|rhel)
     if [[ ! "${VERSION_ID:-}" =~ ^(9|10) ]]; then
-      echo "Error: AlmaLinux minimal versi 9."
+      echo "Error: ${ID} minimal versi 9."
       exit 1
     fi
     if command -v setsebool >/dev/null 2>&1; then
@@ -35,8 +35,15 @@ case "${ID:-}" in
       exit 1
     fi
     ;;
+  debian)
+    DEBIAN_MAJ="${VERSION_ID%%.*}"
+    if [[ -z "$DEBIAN_MAJ" ]] || (( DEBIAN_MAJ < 12 )); then
+      echo "Error: Debian minimal versi 12 (Bookworm)."
+      exit 1
+    fi
+    ;;
   *)
-    echo "Error: OS belum didukung. Gunakan AlmaLinux 9+ atau Ubuntu 22.04+."
+    echo "Error: OS belum didukung. Gunakan AlmaLinux/Rocky/CentOS/RHEL 9+, Ubuntu 22.04+, atau Debian 12+."
     exit 1
     ;;
 esac

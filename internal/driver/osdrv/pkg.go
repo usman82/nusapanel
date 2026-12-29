@@ -80,10 +80,31 @@ func installUbuntu(mod string) (string, error) {
 	case "redis-server", "redis":
 		pkgs = []string{"redis-server"}
 	case "php8.2", "php8.3", "php8.4":
-		// Ensure Ondrej PPA for PHP 8.2/8.3/8.4 on Ubuntu 22.04+
+		info := Detect()
 		_, _ = exec.Command("apt-get", "update", "-qq").CombinedOutput()
-		_, _ = exec.Command("apt-get", "install", "-y", "-qq", "software-properties-common").CombinedOutput()
-		_, _ = exec.Command("add-apt-repository", "-y", "ppa:ondrej/php").CombinedOutput()
+		if info.RawID == "debian" {
+			// Ensure Sury PHP repository for Debian 12+ (Bookworm/Trixie)
+			prepCmd := exec.Command("apt-get", "install", "-y", "-qq", "curl", "ca-certificates", "lsb-release", "apt-transport-https")
+			prepCmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+			_, _ = prepCmd.CombinedOutput()
+			_, _ = exec.Command("curl", "-fsSL", "https://packages.sury.org/php/apt.gpg", "-o", "/etc/apt/trusted.gpg.d/sury-php.gpg").CombinedOutput()
+			codename := info.Codename
+			if codename == "" {
+				if out, err := exec.Command("lsb_release", "-sc").Output(); err == nil {
+					codename = strings.TrimSpace(string(out))
+				}
+			}
+			if codename == "" {
+				codename = "bookworm"
+			}
+			_ = os.WriteFile("/etc/apt/sources.list.d/sury-php.list", []byte("deb https://packages.sury.org/php/ "+codename+" main\n"), 0o644)
+		} else {
+			// Ensure Ondrej PPA for PHP 8.2/8.3/8.4 on Ubuntu 22.04+
+			prepCmd := exec.Command("apt-get", "install", "-y", "-qq", "software-properties-common")
+			prepCmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+			_, _ = prepCmd.CombinedOutput()
+			_, _ = exec.Command("add-apt-repository", "-y", "ppa:ondrej/php").CombinedOutput()
+		}
 		pkgs = []string{
 			mod + "-fpm", mod + "-cli", mod + "-mysql", mod + "-pgsql",
 			mod + "-sqlite3", mod + "-curl", mod + "-mbstring", mod + "-xml", mod + "-zip",
@@ -106,8 +127,15 @@ func installUbuntu(mod string) (string, error) {
 }
 
 func installAlma(mod string) (string, error) {
-	// Ensure EPEL is available for pure-ftpd, pdns, redis, and Remi PHP deps.
-	_, _ = exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput()
+	info := Detect()
+	major := "9"
+	if strings.HasPrefix(info.Version, "10") {
+		major = "10"
+	}
+	// Ensure EPEL is available across AlmaLinux, Rocky, CentOS Stream, and RHEL.
+	if _, err := exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput(); err != nil {
+		_, _ = exec.Command("dnf", "install", "-y", "-q", fmt.Sprintf("https://dl.fedoraproject.org/pub/epel/epel-release-latest-%s.noarch.rpm", major)).CombinedOutput()
+	}
 
 	var pkgs []string
 	var enableSvc string
@@ -139,13 +167,13 @@ func installAlma(mod string) (string, error) {
 		pkgs = []string{"redis"}
 		enableSvc = "redis"
 	case "php8.2", "php8.3", "php8.4":
-		info := Detect()
-		major := "9"
-		if strings.HasPrefix(info.Version, "10") {
-			major = "10"
-		}
 		_, _ = exec.Command("dnf", "install", "-y", "-q", "dnf-plugins-core").CombinedOutput()
-		_, _ = exec.Command("dnf", "config-manager", "--set-enabled", "crb").CombinedOutput()
+		if _, err := exec.Command("dnf", "config-manager", "--set-enabled", "crb").CombinedOutput(); err != nil {
+			if archOut, err2 := exec.Command("uname", "-m").Output(); err2 == nil {
+				arch := strings.TrimSpace(string(archOut))
+				_, _ = exec.Command("subscription-manager", "repos", "--enable", fmt.Sprintf("codeready-builder-for-rhel-%s-%s-rpms", major, arch)).CombinedOutput()
+			}
+		}
 		_, _ = exec.Command("dnf", "install", "-y", "-q", fmt.Sprintf("https://rpms.remirepo.net/enterprise/remi-release-%s.rpm", major)).CombinedOutput()
 
 		verNoDot := strings.ReplaceAll(strings.TrimPrefix(mod, "php"), ".", "")

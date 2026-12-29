@@ -46,8 +46,8 @@ Cocok untuk developer Laravel, WordPress, Node.js (WhatsApp Gateway / API), Go, 
 
 Saat ini NusaPanel mendukung penuh arsitektur **`amd64` (`x86_64`)** dan **`arm64` (`aarch64`)** pada:
 
-* **Ubuntu 22.04 LTS, 24.04 LTS, 26.04 LTS** *(dan versi Ubuntu ≥ 22.04)*
-* **AlmaLinux 9 & AlmaLinux 10** *(RHEL 9/10 compatible — auto-setup EPEL & Remi PHP Repo)*
+* **Debian-family (`apt`):** **Ubuntu 22.04 LTS, 24.04 LTS, 26.04 LTS** *(≥ 22.04)* & **Debian 12 (Bookworm) / Debian 13 (Trixie)** *(auto-setup Sury PHP Repo)*
+* **RHEL-family (`dnf`):** **AlmaLinux 9 & 10**, **Rocky Linux 9 & 10**, **CentOS Stream 9 & 10**, & **RHEL 9 & 10** *(auto-setup EPEL, Remi PHP Repo & SELinux)*
 
 *Hak akses: `root` / `sudo` | RAM minimum: 512 MB (disarankan 1 GB+).*
 
@@ -68,13 +68,13 @@ curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/insta
 ### Cara 2: Build & Install Langsung dari Source (Selalu Berhasil)
 
 1. **Siapkan Git, Node.js, dan Go (minimal Go 1.24+):**
-   * **Ubuntu 22.04 / 24.04 / 26.04 LTS:**
+   * **Ubuntu 22.04+ / Debian 12+:**
      ```bash
      sudo apt update && sudo apt install -y git curl tar nodejs npm
      curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -
      export PATH=$PATH:/usr/local/go/bin
      ```
-   * **AlmaLinux 9 / 10:**
+   * **AlmaLinux / Rocky / CentOS Stream / RHEL 9+:**
      ```bash
      sudo dnf install -y git curl tar nodejs npm
      curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -

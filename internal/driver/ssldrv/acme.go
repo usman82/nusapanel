@@ -20,7 +20,9 @@ func EnsureCertbot(osID string) error {
 		return nil
 	}
 	if osID == "almalinux" {
-		_, _ = exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput()
+		if _, err := exec.Command("dnf", "install", "-y", "-q", "epel-release").CombinedOutput(); err != nil {
+			_, _ = exec.Command("dnf", "install", "-y", "-q", "https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm").CombinedOutput()
+		}
 		out, err := exec.Command("dnf", "install", "-y", "-q", "certbot").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("install certbot: %s: %w", string(out), err)
