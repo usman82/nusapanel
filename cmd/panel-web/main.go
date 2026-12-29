@@ -3176,6 +3176,7 @@ func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary st
 		}
 		endpoint := fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s", url.PathEscape(cfg.AccountID), cfg.Model)
 		payload, _ := json.Marshal(map[string]any{
+			"max_tokens": 1200,
 			"messages": []map[string]string{
 				{"role": "system", "content": systemPrompt},
 				{"role": "user", "content": summary},
@@ -3215,7 +3216,8 @@ func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary st
 
 	// OpenRouter (supports both :free and paid models)
 	payload, _ := json.Marshal(map[string]any{
-		"model": cfg.Model,
+		"model":      cfg.Model,
+		"max_tokens": 1200,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": summary},
