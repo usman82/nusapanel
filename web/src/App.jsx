@@ -2129,7 +2129,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.30</span>
+            <span>NusaPanel v1.0.31</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">

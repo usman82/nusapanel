@@ -3222,7 +3222,7 @@ func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary st
 		var out struct {
 			Success bool `json:"success"`
 			Result  struct {
-				Response string `json:"response"`
+				Response json.RawMessage `json:"response"`
 			} `json:"result"`
 			Errors []struct {
 				Message string `json:"message"`
@@ -3231,13 +3231,17 @@ func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary st
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 			return "", err
 		}
-		if !out.Success || out.Result.Response == "" {
+		if !out.Success || len(out.Result.Response) == 0 {
 			if len(out.Errors) > 0 {
 				return "", errors.New(out.Errors[0].Message)
 			}
 			return "", fmt.Errorf("cloudflare AI HTTP %d", resp.StatusCode)
 		}
-		return out.Result.Response, nil
+		var strResp string
+		if err := json.Unmarshal(out.Result.Response, &strResp); err == nil {
+			return strResp, nil
+		}
+		return string(out.Result.Response), nil
 	}
 
 	// OpenRouter (supports both :free and paid models)
