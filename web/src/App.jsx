@@ -2779,67 +2779,101 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/80">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-emerald-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                        <tr>
-                          <th className="p-3">Domain</th>
-                          <th className="p-3">File Backup</th>
-                          <th className="p-3">Cakupan</th>
-                          <th className="p-3">Lokasi</th>
-                          <th className="p-3">Ukuran</th>
-                          <th className="p-3">Waktu</th>
-                          <th className="p-3 text-right">Aksi</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {backupsList.length === 0 ? (
-                          <tr><td colSpan={7} className="p-5 text-center text-slate-400">Belum ada backup tersimpan.</td></tr>
-                        ) : backupsList.map((b) => (
-                          <tr key={b.id} className="hover:bg-emerald-50/40">
-                            <td className="p-3 font-semibold text-slate-800">{b.domain}</td>
-                            <td className="p-3 font-mono text-[11px] text-slate-600">
-                              {b.file_path ? b.file_path.split('/').pop() : `gdrive-${b.domain}.tar.gz`}
-                              {b.db_name && <div className="text-[10px] text-emerald-700">DB: {b.db_name} ({b.db_engine})</div>}
-                            </td>
-                            <td className="p-3">
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 uppercase">{b.scope}</span>
-                            </td>
-                            <td className="p-3">
-                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${b.destination === 'both' ? 'bg-indigo-100 text-indigo-700' : b.destination === 'gdrive' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                                {b.destination === 'both' ? 'Lokal + GDrive' : b.destination === 'gdrive' ? 'Google Drive' : 'Lokal'}
-                              </span>
-                            </td>
-                            <td className="p-3 text-slate-600">{(b.size_bytes / 1024 / 1024).toFixed(2)} MB</td>
-                            <td className="p-3 text-[11px] text-slate-500">{new Date(b.created_at).toLocaleString('id-ID')}</td>
-                            <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                              {b.file_path && (
-                                <a href={`/api/v1/backups/download?id=${b.id}`} className="inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50">
-                                  Unduh
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleRestoreBackup(b)}
-                                disabled={!!busyKey}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
-                              >
-                                <RotateCcw className="w-3 h-3" /> Restore
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteBackup(b)}
-                                disabled={!!busyKey}
-                                className="inline-flex items-center px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] hover:bg-rose-100"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  {backupsList.length === 0 ? (
+                    <div className="rounded-xl border border-slate-200/80 bg-white/80 p-6 text-center text-xs text-slate-400">
+                      Belum ada backup tersimpan.
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {Object.entries(
+                        backupsList.reduce((acc, item) => {
+                          if (!acc[item.domain]) acc[item.domain] = []
+                          acc[item.domain].push(item)
+                          return acc
+                        }, {})
+                      ).map(([dom, items], idx) => {
+                        const totalMB = (items.reduce((s, x) => s + (x.size_bytes || 0), 0) / 1024 / 1024).toFixed(2)
+                        return (
+                          <div key={dom} className="rounded-2xl border border-emerald-200/80 bg-white/90 overflow-hidden shadow-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-gradient-to-r from-emerald-50 via-teal-50/60 to-white border-b border-emerald-100">
+                              <div className="flex items-center gap-2.5">
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                                  Domain #{idx + 1}
+                                </span>
+                                <Globe className="w-4 h-4 text-emerald-700" />
+                                <span className="text-sm font-bold text-slate-800">{dom}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                                <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 font-mono text-[10px]">
+                                  GDrive: NusaPanel Backups/{dom}
+                                </span>
+                                <span className="font-semibold text-emerald-700">
+                                  {items.length} backup • {totalMB} MB
+                                </span>
+                              </div>
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  <tr>
+                                    <th className="p-3">File Backup</th>
+                                    <th className="p-3">Cakupan</th>
+                                    <th className="p-3">Lokasi</th>
+                                    <th className="p-3">Ukuran</th>
+                                    <th className="p-3">Waktu</th>
+                                    <th className="p-3 text-right">Aksi</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {items.map((b) => (
+                                    <tr key={b.id} className="hover:bg-emerald-50/40">
+                                      <td className="p-3 font-mono text-[11px] text-slate-600">
+                                        {b.file_path ? b.file_path.split('/').pop() : `gdrive-${b.domain}.tar.gz`}
+                                        {b.db_name && <div className="text-[10px] text-emerald-700">DB: {b.db_name} ({b.db_engine})</div>}
+                                      </td>
+                                      <td className="p-3">
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 uppercase">{b.scope}</span>
+                                      </td>
+                                      <td className="p-3">
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${b.destination === 'both' ? 'bg-indigo-100 text-indigo-700' : b.destination === 'gdrive' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                          {b.destination === 'both' ? 'Lokal + GDrive' : b.destination === 'gdrive' ? 'Google Drive' : 'Lokal'}
+                                        </span>
+                                      </td>
+                                      <td className="p-3 text-slate-600">{(b.size_bytes / 1024 / 1024).toFixed(2)} MB</td>
+                                      <td className="p-3 text-[11px] text-slate-500">{new Date(b.created_at).toLocaleString('id-ID')}</td>
+                                      <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                                        {b.file_path && (
+                                          <a href={`/api/v1/backups/download?id=${b.id}`} className="inline-flex items-center px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50">
+                                            Unduh
+                                          </a>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRestoreBackup(b)}
+                                          disabled={!!busyKey}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                        >
+                                          <RotateCcw className="w-3 h-3" /> Restore
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteBackup(b)}
+                                          disabled={!!busyKey}
+                                          className="inline-flex items-center px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] hover:bg-rose-100"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               </>
             )}
