@@ -131,5 +131,6 @@ Dirilis di bawah lisensi **MIT** ([LICENSE](LICENSE)) — bebas digunakan, dipel
 ---
 
 <p align="center">
+  <strong>Creator &amp; Maintainer:</strong> <a href="https://github.com/usman82">Usman Arjuna (@usman82)</a><br />
   Dibuat dengan ❤️ oleh <a href="https://www.opinikoe.id/">Opinikoe.id</a> &amp; <a href="https://kolabeli.id/">kolabeli.id</a>
 </p>
