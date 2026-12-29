@@ -504,6 +504,22 @@ export default function App() {
     } catch {}
   }
 
+  async function handleQuickBanIP(ip, reason, permanent = false) {
+    const cleanIP = String(ip || '').trim()
+    if (!cleanIP) return
+    await withBusy(`qban.${cleanIP}`, async () => {
+      const res = await apiFetch('/api/v1/security/ban', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: cleanIP, reason: reason || 'Diblokir dari Analisa Keamanan', permanent, hours: 2 }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal memblokir IP')
+      pushToast('success', `IP ${cleanIP} diblokir (${permanent ? 'Permanen' : '2 Jam'})`)
+      loadIntrusionData()
+    })
+  }
+
   async function handleSaveGeoIP(e) {
     e.preventDefault()
     const countries = geoCountriesInput.split(',').map((s) => s.trim().toUpperCase()).filter((s) => s.length === 2)
@@ -2079,7 +2095,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.26</span>
+            <span>NusaPanel v1.0.27</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3608,11 +3624,12 @@ export default function App() {
                       <th className="p-2.5">Metode</th>
                       <th className="p-2.5">Target</th>
                       <th className="p-2.5">Status</th>
+                      <th className="p-2.5 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {attackSummary.length === 0 ? (
-                      <tr><td colSpan={6} className="p-4 text-center text-slate-400">Belum ada pola serangan tercatat.</td></tr>
+                      <tr><td colSpan={7} className="p-4 text-center text-slate-400">Belum ada pola serangan tercatat.</td></tr>
                     ) : attackSummary.map((r) => (
                       <tr key={r.ip} className="hover:bg-slate-50/60">
                         <td className="p-2.5 font-mono font-bold text-slate-800">{r.ip}</td>
@@ -3626,6 +3643,17 @@ export default function App() {
                               : r.status === 'Whitelist' ? 'bg-emerald-100 text-emerald-700'
                                 : 'bg-amber-100 text-amber-800'
                           }`}>{r.status}</span>
+                        </td>
+                        <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
+                          {!r.status.includes('Blokir') && !r.status.includes('Ban') && r.status !== 'Whitelist' && (
+                            <>
+                              <button type="button" onClick={() => handleQuickBanIP(r.ip, r.method, false)} className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-semibold">Blokir 2j</button>
+                              <button type="button" onClick={() => handleQuickBanIP(r.ip, r.method, true)} className="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-[10px] font-semibold">Permanen</button>
+                            </>
+                          )}
+                          {(r.status.includes('Blokir') || r.status.includes('Ban')) && (
+                            <button type="button" onClick={() => handleUnbanIP(r.ip)} className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold">Unban</button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -3757,6 +3785,7 @@ export default function App() {
                               <th className="p-2.5">Metode</th>
                               <th className="p-2.5">Risiko</th>
                               <th className="p-2.5">Rekomendasi Aksi</th>
+                              <th className="p-2.5 text-right">Tindakan Cepat</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -3774,6 +3803,14 @@ export default function App() {
                                   }`}>{row.risk || '-'}</span>
                                 </td>
                                 <td className="p-2.5 text-slate-600">{row.action || '-'}</td>
+                                <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
+                                  {row.ip && row.ip !== '-' && (
+                                    <>
+                                      <button type="button" onClick={() => handleQuickBanIP(row.ip, `AI: ${row.method || 'Berisiko'}`, false)} className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-semibold">+ Blokir 2j</button>
+                                      <button type="button" onClick={() => handleQuickBanIP(row.ip, `AI: ${row.method || 'Berisiko'}`, true)} className="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-[10px] font-semibold">Permanen</button>
+                                    </>
+                                  )}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -3790,8 +3827,27 @@ export default function App() {
                     )}
                   </div>
                 ) : aiAnalysis && (
-                  <div className="rounded-xl border border-violet-200 bg-white/95 p-4 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
-                    {aiAnalysis}
+                  <div className="rounded-xl border border-violet-200 bg-white/95 p-4 text-xs text-slate-700 space-y-3">
+                    <div className="whitespace-pre-wrap leading-relaxed">{aiAnalysis}</div>
+                    {(() => {
+                      const ips = Array.from(new Set(aiAnalysis.match(/\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?\b/g) || []))
+                      if (ips.length === 0) return null
+                      return (
+                        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-700">Blokir Cepat IP dari Analisa:</span>
+                          {ips.slice(0, 10).map((ipItem) => (
+                            <button
+                              key={ipItem}
+                              type="button"
+                              onClick={() => handleQuickBanIP(ipItem, 'Diblokir dari Analisa AI', true)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 font-mono text-[11px] font-semibold"
+                            >
+                              + Blokir {ipItem}
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </div>
                 )}
               </div>
