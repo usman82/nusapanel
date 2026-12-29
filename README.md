@@ -124,6 +124,12 @@ curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/insta
 
 ---
 
+## FAQ & Troubleshooting
+
+Mengalami kendala SELinux AlmaLinux, Cloudflare Error 521, Let's Encrypt, atau Cloud Firewall? Lihat panduan lengkapnya di **[docs/FAQ.md](docs/FAQ.md)**.
+
+---
+
 ## Lisensi
 
 Dirilis di bawah lisensi **MIT** ([LICENSE](LICENSE)) — bebas digunakan, dipelajari, dimodifikasi, dan didistribusikan secara komersial maupun non-komersial.
