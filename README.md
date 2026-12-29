@@ -127,3 +127,9 @@ curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/insta
 ## Lisensi
 
 Dirilis di bawah lisensi **MIT** ([LICENSE](LICENSE)) — bebas digunakan, dipelajari, dimodifikasi, dan didistribusikan secara komersial maupun non-komersial.
+
+---
+
+<p align="center">
+  Dibuat dengan ❤️ oleh <a href="https://www.opinikoe.id/">Opinikoe.id</a> &amp; <a href="https://kolabeli.id/">kolabeli.id</a>
+</p>
