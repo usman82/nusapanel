@@ -1681,6 +1681,12 @@ export default function App() {
     return Array.isArray(servicesList) && servicesList.some((s) => s.id === id && (s.installed || s.active))
   }
 
+  useEffect(() => {
+    if (showWizard && !wizardRunning) {
+      setWizardSelected((prev) => prev.filter((id) => !isWizardPkgInstalled(id)))
+    }
+  }, [showWizard, servicesList, phpVersions])
+
   async function runWizardInstall() {
     if (wizardSelected.length === 0 || wizardRunning) return
     setWizardRunning(true)
@@ -1905,7 +1911,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.22</span>
+            <span>NusaPanel v1.0.23</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
