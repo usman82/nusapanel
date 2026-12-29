@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -342,9 +343,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err := os.MkdirAll(docRoot, 0o755); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("mkdir docroot: %v", err)}
 		}
-		if r.osInfo.ID == "almalinux" {
-			_, _ = exec.Command("chcon", "-R", "-t", "httpd_sys_rw_content_t", filepath.Join("/home", p.User, "web")).CombinedOutput()
-		}
+		fixDocRootPerms(r.osInfo.ID, docRoot)
 
 		spec := webdrv.VhostSpec{
 			Domain:         p.Domain,
@@ -633,6 +632,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}
+		fixDocRootPerms(r.osInfo.ID, safeDocRoot)
 		b, _ := json.Marshal(map[string]any{"message": msg})
 		return ipc.Response{ID: req.ID, OK: true, Result: b}
 
@@ -1314,6 +1314,25 @@ func ensureDefaultIndex(docRoot, domain, engine string) {
 		return
 	}
 	_ = os.WriteFile(filepath.Join(docRoot, "index.html"), buf.Bytes(), 0o644)
+}
+
+func fixDocRootPerms(osID, docRoot string) {
+	webUser := "www-data"
+	if osID == "almalinux" {
+		if _, err := user.Lookup("apache"); err == nil {
+			webUser = "apache"
+		} else if _, err := user.Lookup("nginx"); err == nil {
+			webUser = "nginx"
+		} else {
+			webUser = "nobody"
+		}
+	} else if _, err := user.Lookup("www-data"); err != nil {
+		webUser = "nobody"
+	}
+	_, _ = exec.Command("chown", "-R", webUser+":"+webUser, docRoot).CombinedOutput()
+	if osID == "almalinux" {
+		_, _ = exec.Command("chcon", "-R", "-t", "httpd_sys_rw_content_t", docRoot).CombinedOutput()
+	}
 }
 
 const nusaAdminerCSS = `/* NusaPanel Database Studio Theme */
