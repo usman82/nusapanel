@@ -128,6 +128,14 @@ func main() {
 
 	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
+		if ban, banned := store.IsIPBanned(ip); banned {
+			msg := "IP Anda diblokir sementara (2 jam) karena percobaan login gagal berulang"
+			if ban.Permanent {
+				msg = "IP Anda diblokir oleh administrator"
+			}
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": msg})
+			return
+		}
 		if !authMgr.AllowLoginAttempt(ip) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many login attempts, try again later"})
 			return
@@ -157,13 +165,16 @@ func main() {
 		}
 		if err != nil {
 			auth.DummyCheckPassword(req.Password)
+			recordLoginFailure(store, ip, ident)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 			return
 		}
 		if !auth.CheckPassword(u.PasswordHash, req.Password) || u.Status != "active" {
+			recordLoginFailure(store, ip, ident)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 			return
 		}
+		clearLoginFailure(ip)
 		token, err := authMgr.CreateSession(u)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "session error", err)
@@ -1728,6 +1739,128 @@ func main() {
 		writeJSON(w, http.StatusOK, ins)
 	}))
 
+	// --- Intrusion Log, Auto-Ban (3x -> 2h) & Whitelist Manager ---
+	mux.HandleFunc("GET /api/v1/security/intrusion", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		logs, err := store.ListSecurityLogs(100)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memuat log keamanan", err)
+			return
+		}
+		bans, err := store.ListIPBans()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memuat daftar IP terblokir", err)
+			return
+		}
+		wl, err := store.ListIPWhitelist()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memuat whitelist IP", err)
+			return
+		}
+		if logs == nil {
+			logs = []db.SecurityLog{}
+		}
+		if bans == nil {
+			bans = []db.IPBan{}
+		}
+		if wl == nil {
+			wl = []db.IPWhitelist{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"logs":      logs,
+			"bans":      bans,
+			"whitelist": wl,
+			"your_ip":   clientIP(r),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/ban", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IP        string `json:"ip"`
+			Reason    string `json:"reason"`
+			Permanent bool   `json:"permanent"`
+			Hours     int    `json:"hours"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || !isValidIPOrCIDR(req.IP) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "IP tidak valid"})
+			return
+		}
+		if store.IsIPWhitelisted(strings.TrimSpace(req.IP)) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "IP berada di whitelist; hapus dari whitelist dulu jika ingin memblokir"})
+			return
+		}
+		if req.Reason == "" {
+			req.Reason = "Diblokir manual oleh admin"
+		}
+		dur := 2 * time.Hour
+		if req.Hours > 0 && req.Hours <= 720 {
+			dur = time.Duration(req.Hours) * time.Hour
+		}
+		if err := store.BanIP(strings.TrimSpace(req.IP), req.Reason, 0, dur, req.Permanent); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal memblokir IP", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "ip.ban", strings.TrimSpace(req.IP)+" ("+req.Reason+")", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/unban", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IP string `json:"ip"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.IP) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ip wajib diisi"})
+			return
+		}
+		targetIP := strings.TrimSpace(req.IP)
+		if err := store.UnbanIP(targetIP); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal melepas blokir IP", err)
+			return
+		}
+		clearLoginFailure(targetIP)
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "ip.unban", targetIP, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/whitelist", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IP   string `json:"ip"`
+			Note string `json:"note"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || !isValidIPOrCIDR(req.IP) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "IP tidak valid"})
+			return
+		}
+		targetIP := strings.TrimSpace(req.IP)
+		if err := store.AddIPWhitelist(targetIP, strings.TrimSpace(req.Note)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menambah whitelist IP", err)
+			return
+		}
+		clearLoginFailure(targetIP)
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "ip.whitelist_add", targetIP, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("DELETE /api/v1/security/whitelist", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IP string `json:"ip"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.IP) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ip wajib diisi"})
+			return
+		}
+		targetIP := strings.TrimSpace(req.IP)
+		if err := store.RemoveIPWhitelist(targetIP); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menghapus whitelist IP", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "ip.whitelist_remove", targetIP, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	// --- Backup & Restore + Google Drive + Scheduler ---
 	mux.HandleFunc("GET /api/v1/backups", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := auth.UserFromContext(r.Context())
@@ -2136,6 +2269,7 @@ func main() {
 	defer stop()
 
 	go startBackupScheduler(ctx, store, agentClient)
+	go startIPUnbanWorker(ctx, store)
 
 	go func() {
 		certPath := filepath.Join(cfg.DataDir, "ssl", "panel.crt")
@@ -2624,4 +2758,80 @@ func resolveFileTarget(store *db.Store, u *db.User, domain, relPath string) (str
 		return ownerUser, site.Domain, true
 	}
 	return ownerUser, site.Domain + "/" + cleanSub, true
+}
+
+var (
+	loginFailMu    sync.Mutex
+	loginFailStore = map[string]struct {
+		count     int
+		expiresAt time.Time
+	}{}
+)
+
+func recordLoginFailure(store *db.Store, ip, target string) {
+	if ip == "" {
+		return
+	}
+	if target == "" {
+		target = "(kosong)"
+	}
+	store.LogAudit(nil, "auth.login_failed", target, ip)
+	if store.IsIPWhitelisted(ip) {
+		return
+	}
+	loginFailMu.Lock()
+	now := time.Now()
+	for k, v := range loginFailStore {
+		if now.After(v.expiresAt) {
+			delete(loginFailStore, k)
+		}
+	}
+	ent := loginFailStore[ip]
+	if now.After(ent.expiresAt) {
+		ent.count = 0
+	}
+	ent.count++
+	ent.expiresAt = now.Add(15 * time.Minute)
+	if ent.count >= 3 {
+		delete(loginFailStore, ip)
+		loginFailMu.Unlock()
+		_ = store.BanIP(ip, "Auto-Ban: gagal login 3x berturut-turut", 3, 2*time.Hour, false)
+		store.LogAudit(nil, "auth.login_banned", "Auto-Ban 2 jam (target: "+target+")", ip)
+		return
+	}
+	loginFailStore[ip] = ent
+	loginFailMu.Unlock()
+}
+
+func clearLoginFailure(ip string) {
+	loginFailMu.Lock()
+	delete(loginFailStore, ip)
+	loginFailMu.Unlock()
+}
+
+func startIPUnbanWorker(ctx context.Context, store *db.Store) {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n := store.CleanupExpiredBans(); n > 0 {
+				slog.Info("auto-unbanned expired IP entries", "count", n)
+			}
+		}
+	}
+}
+
+func isValidIPOrCIDR(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if net.ParseIP(s) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(s)
+	return err == nil
 }

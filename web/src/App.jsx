@@ -200,6 +200,17 @@ export default function App() {
   const [fwIP, setFwIP] = useState('')
   const [fwMsg, setFwMsg] = useState('')
 
+  // Intrusion Log, Auto-Ban & Whitelist
+  const [secLogs, setSecLogs] = useState([])
+  const [ipBans, setIpBans] = useState([])
+  const [ipWhitelist, setIpWhitelist] = useState([])
+  const [yourIP, setYourIP] = useState('')
+  const [wlIP, setWlIP] = useState('')
+  const [wlNote, setWlNote] = useState('')
+  const [banIPInput, setBanIPInput] = useState('')
+  const [banReason, setBanReason] = useState('')
+  const [banPerm, setBanPerm] = useState(false)
+
   // SMTP
   const [smtpHost, setSmtpHost] = useState('')
   const [smtpPort, setSmtpPort] = useState('587')
@@ -460,6 +471,82 @@ export default function App() {
     return () => window.removeEventListener('message', onMsg)
   }, [])
 
+  async function loadIntrusionData() {
+    try {
+      const res = await apiFetch('/api/v1/security/intrusion')
+      if (res.ok) {
+        const d = await res.json()
+        setSecLogs(d.logs || [])
+        setIpBans(d.bans || [])
+        setIpWhitelist(d.whitelist || [])
+        if (d.your_ip) setYourIP(d.your_ip)
+      }
+    } catch {}
+  }
+
+  async function handleUnbanIP(ip) {
+    await withBusy(`unban.${ip}`, async () => {
+      const res = await apiFetch('/api/v1/security/unban', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip }),
+      })
+      if (res.ok) {
+        pushToast('success', `Blokir IP ${ip} dilepas`)
+        loadIntrusionData()
+      }
+    })
+  }
+
+  async function handleManualBanIP(e) {
+    e.preventDefault()
+    if (!banIPInput.trim()) return
+    await withBusy('ban.add', async () => {
+      const res = await apiFetch('/api/v1/security/ban', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: banIPInput.trim(), reason: banReason.trim(), permanent: banPerm, hours: 2 }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal memblokir IP')
+      setBanIPInput('')
+      setBanReason('')
+      pushToast('success', `IP ${banIPInput.trim()} diblokir`)
+      loadIntrusionData()
+    })
+  }
+
+  async function handleAddWhitelist(ipVal, noteVal) {
+    const target = (ipVal || wlIP).trim()
+    if (!target) return
+    await withBusy('wl.add', async () => {
+      const res = await apiFetch('/api/v1/security/whitelist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: target, note: (noteVal ?? wlNote).trim() || 'Admin/Trusted IP' }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal menambah whitelist')
+      if (!ipVal) { setWlIP(''); setWlNote('') }
+      pushToast('success', `IP ${target} ditambahkan ke Whitelist (kebal Auto-Ban)`)
+      loadIntrusionData()
+    })
+  }
+
+  async function handleRemoveWhitelist(ip) {
+    await withBusy(`wl.del.${ip}`, async () => {
+      const res = await apiFetch('/api/v1/security/whitelist', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip }),
+      })
+      if (res.ok) {
+        pushToast('success', `IP ${ip} dihapus dari Whitelist`)
+        loadIntrusionData()
+      }
+    })
+  }
+
   async function loadFirewallRules() {
     const res = await apiFetch('/api/v1/firewall/rules')
     if (res.ok) setFwRules((await res.json()).rules || [])
@@ -522,6 +609,7 @@ export default function App() {
     if (active === 'firewall') {
       loadFirewallRules()
       loadServices()
+      loadIntrusionData()
     }
     if (active === 'email') {
       loadSmtp()
@@ -1911,7 +1999,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.23</span>
+            <span>NusaPanel v1.0.24</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3298,6 +3386,123 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* Intrusion Log, Auto-Ban (3x -> 2h) & Whitelist Manager */}
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Keamanan Login, Auto-Ban (3x Gagal → 2 Jam) & Whitelist IP</h2>
+                  <p className="text-[11px] text-slate-500">IP yang salah login 3x berturut-turut otomatis diblokir 2 jam dan otomatis terbuka kembali (Auto-Unban tiap 1 menit).</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {yourIP && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddWhitelist(yourIP, 'IP Admin Saat Ini')}
+                      className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-[11px] font-semibold px-3 py-1.5"
+                    >
+                      + Whitelist IP Saya ({yourIP})
+                    </button>
+                  )}
+                  <button type="button" onClick={loadIntrusionData} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50">
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* IP Terblokir */}
+                <div className="rounded-xl border border-rose-200/70 bg-white/85 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-rose-800">IP Terblokir ({ipBans.length})</h3>
+                  </div>
+                  <form onSubmit={handleManualBanIP} className="flex flex-wrap gap-2">
+                    <input type="text" placeholder="IP (mis. 1.2.3.4)" value={banIPInput} onChange={(e) => setBanIPInput(e.target.value)} required className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <input type="text" placeholder="Alasan (opsional)" value={banReason} onChange={(e) => setBanReason(e.target.value)} className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                      <input type="checkbox" checked={banPerm} onChange={(e) => setBanPerm(e.target.checked)} /> Permanen
+                    </label>
+                    <button type="submit" className="rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-[11px] px-3 py-1.5">Blokir IP</button>
+                  </form>
+                  <div className="divide-y divide-slate-100 max-h-52 overflow-y-auto text-xs">
+                    {ipBans.length === 0 ? (
+                      <div className="py-4 text-center text-slate-400">Tidak ada IP yang sedang diblokir.</div>
+                    ) : ipBans.map((b) => (
+                      <div key={b.id} className="py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-slate-800">{b.ip}</div>
+                          <div className="text-[10px] text-slate-500 truncate">{b.reason} • {b.permanent ? 'Permanen' : `Sampai ${new Date(b.banned_until).toLocaleTimeString('id-ID')}`}</div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button type="button" onClick={() => handleUnbanIP(b.ip)} className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold">Lepas Blokir</button>
+                          <button type="button" onClick={() => handleAddWhitelist(b.ip, 'Dipulihkan dari ban')} className="px-2 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10px] font-semibold">Whitelist</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* IP Whitelist */}
+                <div className="rounded-xl border border-emerald-200/70 bg-white/85 p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-emerald-800">IP Whitelist / Kebal Auto-Ban ({ipWhitelist.length})</h3>
+                  <form onSubmit={(e) => { e.preventDefault(); handleAddWhitelist() }} className="flex flex-wrap gap-2">
+                    <input type="text" placeholder="IP Admin / Kantor" value={wlIP} onChange={(e) => setWlIP(e.target.value)} required className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <input type="text" placeholder="Catatan (mis. IP Rumah)" value={wlNote} onChange={(e) => setWlNote(e.target.value)} className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <button type="submit" className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] px-3 py-1.5">Tambah Whitelist</button>
+                  </form>
+                  <div className="divide-y divide-slate-100 max-h-52 overflow-y-auto text-xs">
+                    {ipWhitelist.length === 0 ? (
+                      <div className="py-4 text-center text-slate-400">Belum ada IP di whitelist.</div>
+                    ) : ipWhitelist.map((w) => (
+                      <div key={w.id} className="py-2 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold text-slate-800">{w.ip}</span>
+                          {w.note && <span className="text-[11px] text-slate-500 ml-2">— {w.note}</span>}
+                        </div>
+                        <button type="button" onClick={() => handleRemoveWhitelist(w.ip)} className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[10px]">Hapus</button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Log Aktivitas Mencurigakan */}
+              <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/85">
+                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/70 text-xs font-bold text-slate-700">
+                  Log Aktivitas Mencurigakan & Keamanan Login
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="p-2.5">Waktu</th>
+                      <th className="p-2.5">IP Address</th>
+                      <th className="p-2.5">Aksi</th>
+                      <th className="p-2.5">Keterangan / Target</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {secLogs.length === 0 ? (
+                      <tr><td colSpan={4} className="p-4 text-center text-slate-400">Belum ada catatan aktivitas keamanan.</td></tr>
+                    ) : secLogs.map((l) => (
+                      <tr key={l.id} className="hover:bg-slate-50/60">
+                        <td className="p-2.5 text-[11px] text-slate-500">{new Date(l.created_at).toLocaleString('id-ID')}</td>
+                        <td className="p-2.5 font-mono font-semibold text-slate-800">{l.ip_address || '-'}</td>
+                        <td className="p-2.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            l.action.includes('banned') || l.action.includes('ban') ? 'bg-rose-100 text-rose-700'
+                              : l.action.includes('failed') ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-700'
+                          }`}>
+                            {l.action}
+                          </span>
+                        </td>
+                        <td className="p-2.5 text-slate-600">{l.target || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

@@ -803,3 +803,168 @@ func (s *Store) RemoveWebsiteMember(websiteID, userID int64) error {
 	_, err := s.db.Exec(`DELETE FROM website_members WHERE website_id = ? AND user_id = ?`, websiteID, userID)
 	return err
 }
+
+type IPBan struct {
+	ID          int64      `json:"id"`
+	IP          string     `json:"ip"`
+	Reason      string     `json:"reason"`
+	Attempts    int        `json:"attempts"`
+	Permanent   bool       `json:"permanent"`
+	BannedUntil *time.Time `json:"banned_until,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+type IPWhitelist struct {
+	ID        int64     `json:"id"`
+	IP        string    `json:"ip"`
+	Note      string    `json:"note"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type SecurityLog struct {
+	ID        int64     `json:"id"`
+	IPAddress string    `json:"ip_address"`
+	Action    string    `json:"action"`
+	Target    string    `json:"target"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (s *Store) IsIPWhitelisted(ip string) bool {
+	var id int64
+	err := s.db.QueryRow(`SELECT id FROM ip_whitelist WHERE ip = ?`, ip).Scan(&id)
+	return err == nil && id > 0
+}
+
+func (s *Store) IsIPBanned(ip string) (*IPBan, bool) {
+	if s.IsIPWhitelisted(ip) {
+		return nil, false
+	}
+	var b IPBan
+	var perm int
+	err := s.db.QueryRow(`
+		SELECT id, ip, reason, attempts, permanent, banned_until, created_at
+		FROM ip_bans
+		WHERE ip = ? AND (permanent = 1 OR (banned_until IS NOT NULL AND banned_until > CURRENT_TIMESTAMP))`, ip).
+		Scan(&b.ID, &b.IP, &b.Reason, &b.Attempts, &perm, &b.BannedUntil, &b.CreatedAt)
+	if err != nil {
+		return nil, false
+	}
+	b.Permanent = perm == 1
+	return &b, true
+}
+
+func (s *Store) BanIP(ip, reason string, attempts int, duration time.Duration, permanent bool) error {
+	perm := 0
+	var until any
+	if permanent {
+		perm = 1
+	} else {
+		until = time.Now().UTC().Add(duration)
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO ip_bans (ip, reason, attempts, permanent, banned_until)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(ip) DO UPDATE SET
+			reason = excluded.reason,
+			attempts = excluded.attempts,
+			permanent = excluded.permanent,
+			banned_until = excluded.banned_until,
+			created_at = CURRENT_TIMESTAMP`,
+		ip, reason, attempts, perm, until,
+	)
+	return err
+}
+
+func (s *Store) UnbanIP(ip string) error {
+	_, err := s.db.Exec(`DELETE FROM ip_bans WHERE ip = ?`, ip)
+	return err
+}
+
+func (s *Store) CleanupExpiredBans() int64 {
+	res, err := s.db.Exec(`DELETE FROM ip_bans WHERE permanent = 0 AND banned_until IS NOT NULL AND banned_until <= CURRENT_TIMESTAMP`)
+	if err != nil {
+		return 0
+	}
+	n, _ := res.RowsAffected()
+	return n
+}
+
+func (s *Store) ListIPBans() ([]IPBan, error) {
+	rows, err := s.db.Query(`
+		SELECT id, ip, reason, attempts, permanent, banned_until, created_at
+		FROM ip_bans
+		WHERE permanent = 1 OR (banned_until IS NOT NULL AND banned_until > CURRENT_TIMESTAMP)
+		ORDER BY id DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []IPBan
+	for rows.Next() {
+		var b IPBan
+		var perm int
+		if err := rows.Scan(&b.ID, &b.IP, &b.Reason, &b.Attempts, &perm, &b.BannedUntil, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.Permanent = perm == 1
+		list = append(list, b)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) AddIPWhitelist(ip, note string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO ip_whitelist (ip, note) VALUES (?, ?)
+		ON CONFLICT(ip) DO UPDATE SET note = excluded.note`, ip, note)
+	if err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`DELETE FROM ip_bans WHERE ip = ?`, ip)
+	return nil
+}
+
+func (s *Store) RemoveIPWhitelist(ip string) error {
+	_, err := s.db.Exec(`DELETE FROM ip_whitelist WHERE ip = ?`, ip)
+	return err
+}
+
+func (s *Store) ListIPWhitelist() ([]IPWhitelist, error) {
+	rows, err := s.db.Query(`SELECT id, ip, note, created_at FROM ip_whitelist ORDER BY id DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []IPWhitelist
+	for rows.Next() {
+		var w IPWhitelist
+		if err := rows.Scan(&w.ID, &w.IP, &w.Note, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, w)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) ListSecurityLogs(limit int) ([]SecurityLog, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`
+		SELECT id, ip_address, action, target, created_at
+		FROM audit_logs
+		WHERE action LIKE 'auth.%' OR action LIKE 'ip.%' OR action LIKE 'firewall.%'
+		ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []SecurityLog
+	for rows.Next() {
+		var l SecurityLog
+		if err := rows.Scan(&l.ID, &l.IPAddress, &l.Action, &l.Target, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, l)
+	}
+	return list, rows.Err()
+}
