@@ -14,6 +14,7 @@ const nginxVhostTmpl = `server {
     server_name {{.Domain}}{{range .Aliases}} {{.}}{{end}};
     root {{.DocRoot}};
     index index.php index.html index.htm;
+    client_max_body_size 256M;
 
     access_log /var/log/nginx/{{.Domain}}.access.log;
     error_log  /var/log/nginx/{{.Domain}}.error.log;
@@ -31,6 +32,7 @@ server {
     server_name {{.Domain}}{{range .Aliases}} {{.}}{{end}};
     root {{.DocRoot}};
     index index.php index.html index.htm;
+    client_max_body_size 256M;
 
     ssl_certificate     {{.SSLCertPath}};
     ssl_certificate_key {{.SSLKeyPath}};

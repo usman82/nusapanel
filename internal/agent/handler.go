@@ -133,6 +133,12 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err := r.phpMgr.SaveConfig(cfg); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}
+		if cfg.PostMaxSize != "" {
+			_ = os.WriteFile("/etc/nginx/conf.d/99-nusapanel-upload.conf", []byte("client_max_body_size "+cfg.PostMaxSize+";\n"), 0o644)
+			if err := r.nginx.TestConfig(); err == nil {
+				_ = r.nginx.Reload()
+			}
+		}
 		_ = r.phpMgr.Reload(cfg.Version)
 		return ipc.Response{ID: req.ID, OK: true}
 
