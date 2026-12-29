@@ -32,6 +32,7 @@ import (
 	"webpanel/internal/db"
 	"webpanel/internal/driver/backupdrv"
 	"webpanel/internal/driver/filedrv"
+	"webpanel/internal/driver/geodrv"
 	"webpanel/internal/ipc"
 	"webpanel/internal/notify"
 	webui "webpanel/web"
@@ -51,6 +52,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+
+	geoSvc := geodrv.NewGeoIPService(cfg.DataDir)
 
 	if len(os.Args) > 1 && os.Args[1] == "init-admin" {
 		if cnt, err := store.CountUsers(); err == nil && cnt > 0 {
@@ -135,6 +138,14 @@ func main() {
 			}
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": msg})
 			return
+		}
+		if geoCfg := loadGeoIPConfig(store); geoCfg.Enabled && !store.IsIPWhitelisted(ip) {
+			country := geoSvc.LookupCountry(ip, r.Header.Get("CF-IPCountry"))
+			if isCountryBlocked(geoCfg, country) {
+				store.LogAudit(nil, "auth.geo_blocked", "Country "+country+" blocked", ip)
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "Akses dari negara (" + country + ") dibatasi oleh kebijakan keamanan server"})
+				return
+			}
 		}
 		if !authMgr.AllowLoginAttempt(ip) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many login attempts, try again later"})
@@ -1739,7 +1750,7 @@ func main() {
 		writeJSON(w, http.StatusOK, ins)
 	}))
 
-	// --- Intrusion Log, Auto-Ban (3x -> 2h) & Whitelist Manager ---
+	// --- Intrusion Log, Auto-Ban (3x -> 2h), GeoIP & Whitelist Manager ---
 	mux.HandleFunc("GET /api/v1/security/intrusion", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
 		logs, err := store.ListSecurityLogs(100)
 		if err != nil {
@@ -1756,20 +1767,181 @@ func main() {
 			writeErr(w, http.StatusInternalServerError, "gagal memuat whitelist IP", err)
 			return
 		}
-		if logs == nil {
-			logs = []db.SecurityLog{}
+		type logView struct {
+			db.SecurityLog
+			Country string `json:"country"`
 		}
-		if bans == nil {
-			bans = []db.IPBan{}
+		type banView struct {
+			db.IPBan
+			Country string `json:"country"`
+		}
+		countryCounts := map[string]int{}
+		logViews := make([]logView, 0, len(logs))
+		for _, l := range logs {
+			c := geoSvc.LookupCountry(l.IPAddress, "")
+			if c != "" && c != "LOCAL" && (strings.Contains(l.Action, "failed") || strings.Contains(l.Action, "ban") || strings.Contains(l.Action, "geo_blocked")) {
+				countryCounts[c]++
+			}
+			logViews = append(logViews, logView{SecurityLog: l, Country: c})
+		}
+		banViews := make([]banView, 0, len(bans))
+		for _, b := range bans {
+			c := geoSvc.LookupCountry(b.IP, "")
+			banViews = append(banViews, banView{IPBan: b, Country: c})
+		}
+		type countryStat struct {
+			Country string `json:"country"`
+			Count   int    `json:"count"`
+		}
+		topCountries := make([]countryStat, 0, len(countryCounts))
+		for k, v := range countryCounts {
+			topCountries = append(topCountries, countryStat{Country: k, Count: v})
+		}
+		for i := 0; i < len(topCountries); i++ {
+			for j := i + 1; j < len(topCountries); j++ {
+				if topCountries[j].Count > topCountries[i].Count {
+					topCountries[i], topCountries[j] = topCountries[j], topCountries[i]
+				}
+			}
+		}
+		if len(topCountries) > 6 {
+			topCountries = topCountries[:6]
 		}
 		if wl == nil {
 			wl = []db.IPWhitelist{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"logs":      logs,
-			"bans":      bans,
-			"whitelist": wl,
-			"your_ip":   clientIP(r),
+			"logs":          logViews,
+			"bans":          banViews,
+			"whitelist":     wl,
+			"top_countries": topCountries,
+			"geoip_config":  loadGeoIPConfig(store),
+			"geoip_status":  geoSvc.Status(),
+			"your_ip":       clientIP(r),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/geoip", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req geoIPConfig
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if req.Mode != "whitelist" && req.Mode != "blacklist" {
+			req.Mode = "whitelist"
+		}
+		cleanCodes := make([]string, 0, len(req.Countries))
+		seen := map[string]bool{}
+		for _, c := range req.Countries {
+			code := strings.ToUpper(strings.TrimSpace(c))
+			if len(code) == 2 && !seen[code] {
+				seen[code] = true
+				cleanCodes = append(cleanCodes, code)
+			}
+		}
+		req.Countries = cleanCodes
+		if req.Enabled && req.Mode == "whitelist" && len(req.Countries) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pilih minimal 1 negara jika mode whitelist diaktifkan"})
+			return
+		}
+		if err := saveGeoIPConfig(store, req); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan konfigurasi GeoIP", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.geoip", fmt.Sprintf("enabled=%v mode=%s countries=%s", req.Enabled, req.Mode, strings.Join(req.Countries, ",")), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "geoip_config": req})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/geoip/update-db", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		if err := geoSvc.DownloadDBIPLite(); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengunduh database GeoIP DB-IP Lite", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "firewall.geoip_db_update", "dbip-country-lite.mmdb", clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "geoip_status": geoSvc.Status()})
+	}))
+
+	mux.HandleFunc("GET /api/v1/security/ai-config", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
+		cfg := loadAISecurityConfig(store)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"provider":    cfg.Provider,
+			"account_id":  cfg.AccountID,
+			"model":       cfg.Model,
+			"has_api_key": cfg.APIKey != "",
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/ai-config", authMgr.RequirePerm("settings.edit", func(w http.ResponseWriter, r *http.Request) {
+		var req aiSecurityConfig
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		cur := loadAISecurityConfig(store)
+		if req.Provider != "openrouter" && req.Provider != "cloudflare" {
+			req.Provider = "openrouter"
+		}
+		if strings.TrimSpace(req.APIKey) != "" {
+			cur.APIKey = strings.TrimSpace(req.APIKey)
+		}
+		cur.Provider = req.Provider
+		cur.AccountID = strings.TrimSpace(req.AccountID)
+		cur.Model = strings.TrimSpace(req.Model)
+		if cur.Model == "" {
+			if cur.Provider == "cloudflare" {
+				cur.Model = "@cf/meta/llama-3.1-8b-instruct"
+			} else {
+				cur.Model = "meta-llama/llama-3.3-70b-instruct:free"
+			}
+		}
+		if err := saveAISecurityConfig(store, cur); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan konfigurasi AI", err)
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "settings.ai_security", cur.Provider+"/"+cur.Model, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/v1/security/ai-analyze", authMgr.RequirePerm("firewall.edit", func(w http.ResponseWriter, r *http.Request) {
+		aiCfg := loadAISecurityConfig(store)
+		if aiCfg.APIKey == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "API Key AI belum diatur (isi API Key OpenRouter Free/Berbayar atau Cloudflare AI terlebih dahulu)"})
+			return
+		}
+		logs, _ := store.ListSecurityLogs(80)
+		bans, _ := store.ListIPBans()
+		var sb strings.Builder
+		sb.WriteString("Ringkasan Keamanan NusaPanel:\n")
+		sb.WriteString(fmt.Sprintf("IP Terblokir aktif: %d\n", len(bans)))
+		for i, b := range bans {
+			if i >= 15 {
+				break
+			}
+			c := geoSvc.LookupCountry(b.IP, "")
+			sb.WriteString(fmt.Sprintf("- BAN %s [%s] (%s)\n", b.IP, c, b.Reason))
+		}
+		sb.WriteString("Log keamanan terbaru:\n")
+		for i, l := range logs {
+			if i >= 60 {
+				break
+			}
+			c := geoSvc.LookupCountry(l.IPAddress, "")
+			sb.WriteString(fmt.Sprintf("- %s | %s [%s] | %s | %s\n", l.CreatedAt.Format("2006-01-02 15:04"), l.IPAddress, c, l.Action, l.Target))
+		}
+
+		analysis, err := runAISecurityAnalysis(r.Context(), aiCfg, sb.String())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "analisa AI gagal", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"provider": aiCfg.Provider,
+			"model":    aiCfg.Model,
+			"analysis": analysis,
 		})
 	}))
 
@@ -2834,4 +3006,171 @@ func isValidIPOrCIDR(raw string) bool {
 	}
 	_, _, err := net.ParseCIDR(s)
 	return err == nil
+}
+
+type geoIPConfig struct {
+	Enabled   bool     `json:"enabled"`
+	Mode      string   `json:"mode"` // "whitelist" | "blacklist"
+	Countries []string `json:"countries"`
+}
+
+func loadGeoIPConfig(store *db.Store) geoIPConfig {
+	raw, err := store.GetSetting("geoip_config")
+	if err != nil || raw == "" {
+		return geoIPConfig{Enabled: false, Mode: "whitelist", Countries: []string{"ID", "SG", "MY"}}
+	}
+	var cfg geoIPConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return geoIPConfig{Enabled: false, Mode: "whitelist", Countries: []string{"ID", "SG", "MY"}}
+	}
+	if cfg.Mode != "whitelist" && cfg.Mode != "blacklist" {
+		cfg.Mode = "whitelist"
+	}
+	return cfg
+}
+
+func saveGeoIPConfig(store *db.Store, cfg geoIPConfig) error {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return store.SetSetting("geoip_config", string(b))
+}
+
+func isCountryBlocked(cfg geoIPConfig, country string) bool {
+	if !cfg.Enabled || country == "" || country == "LOCAL" {
+		return false
+	}
+	inList := false
+	for _, c := range cfg.Countries {
+		if strings.EqualFold(c, country) {
+			inList = true
+			break
+		}
+	}
+	if cfg.Mode == "blacklist" {
+		return inList
+	}
+	return !inList
+}
+
+type aiSecurityConfig struct {
+	Provider  string `json:"provider"` // "openrouter" | "cloudflare"
+	APIKey    string `json:"api_key"`
+	AccountID string `json:"account_id"`
+	Model     string `json:"model"`
+}
+
+func loadAISecurityConfig(store *db.Store) aiSecurityConfig {
+	raw, err := store.GetSetting("ai_security_config")
+	if err != nil || raw == "" {
+		return aiSecurityConfig{Provider: "openrouter", Model: "meta-llama/llama-3.3-70b-instruct:free"}
+	}
+	var cfg aiSecurityConfig
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	if cfg.Provider == "" {
+		cfg.Provider = "openrouter"
+	}
+	if cfg.Model == "" {
+		cfg.Model = "meta-llama/llama-3.3-70b-instruct:free"
+	}
+	return cfg
+}
+
+func saveAISecurityConfig(store *db.Store, cfg aiSecurityConfig) error {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return store.SetSetting("ai_security_config", string(b))
+}
+
+func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary string) (string, error) {
+	systemPrompt := "Anda adalah analis keamanan server Linux & Web Control Panel. Analisa ringkasan log serangan berikut secara singkat, tajam, dan praktis dalam Bahasa Indonesia. Sebutkan: (1) pola serangan utama (brute-force terdistribusi, scanner bot, atau target akun tertentu), (2) negara/IP paling berisiko, dan (3) 3 langkah mitigasi konkret di NusaPanel (misal GeoIP country whitelist, blokir IP/CIDR, Turnstile, atau ganti port/SSH key)."
+
+	client := &http.Client{Timeout: 45 * time.Second}
+	if cfg.Provider == "cloudflare" {
+		if cfg.AccountID == "" {
+			return "", errors.New("Cloudflare Account ID wajib diisi")
+		}
+		endpoint := fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s", url.PathEscape(cfg.AccountID), cfg.Model)
+		payload, _ := json.Marshal(map[string]any{
+			"messages": []map[string]string{
+				{"role": "system", "content": systemPrompt},
+				{"role": "user", "content": summary},
+			},
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(payload)))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Success bool `json:"success"`
+			Result  struct {
+				Response string `json:"response"`
+			} `json:"result"`
+			Errors []struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+			return "", err
+		}
+		if !out.Success || out.Result.Response == "" {
+			if len(out.Errors) > 0 {
+				return "", errors.New(out.Errors[0].Message)
+			}
+			return "", fmt.Errorf("cloudflare AI HTTP %d", resp.StatusCode)
+		}
+		return out.Result.Response, nil
+	}
+
+	// OpenRouter (supports both :free and paid models)
+	payload, _ := json.Marshal(map[string]any{
+		"model": cfg.Model,
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": summary},
+		},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", strings.NewReader(string(payload)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("HTTP-Referer", "https://github.com/usman82/nusapanel")
+	req.Header.Set("X-Title", "NusaPanel Security Advisor")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return "", err
+	}
+	if out.Error != nil && out.Error.Message != "" {
+		return "", errors.New(out.Error.Message)
+	}
+	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
+		return "", fmt.Errorf("openrouter HTTP %d: empty response", resp.StatusCode)
+	}
+	return out.Choices[0].Message.Content, nil
 }

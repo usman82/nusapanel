@@ -210,6 +210,13 @@ export default function App() {
   const [banIPInput, setBanIPInput] = useState('')
   const [banReason, setBanReason] = useState('')
   const [banPerm, setBanPerm] = useState(false)
+  const [topCountries, setTopCountries] = useState([])
+  const [geoCfg, setGeoCfg] = useState({ enabled: false, mode: 'whitelist', countries: ['ID', 'SG', 'MY'] })
+  const [geoStatus, setGeoStatus] = useState({ mmdb_ready: false, size_mb: '0.00' })
+  const [geoCountriesInput, setGeoCountriesInput] = useState('ID,SG,MY')
+  const [aiCfg, setAiCfg] = useState({ provider: 'openrouter', account_id: '', model: 'meta-llama/llama-3.3-70b-instruct:free', has_api_key: false })
+  const [aiApiKeyInput, setAiApiKeyInput] = useState('')
+  const [aiAnalysis, setAiAnalysis] = useState('')
 
   // SMTP
   const [smtpHost, setSmtpHost] = useState('')
@@ -479,9 +486,77 @@ export default function App() {
         setSecLogs(d.logs || [])
         setIpBans(d.bans || [])
         setIpWhitelist(d.whitelist || [])
+        setTopCountries(d.top_countries || [])
+        if (d.geoip_config) {
+          setGeoCfg(d.geoip_config)
+          setGeoCountriesInput((d.geoip_config.countries || []).join(','))
+        }
+        if (d.geoip_status) setGeoStatus(d.geoip_status)
         if (d.your_ip) setYourIP(d.your_ip)
       }
+      const aiRes = await apiFetch('/api/v1/security/ai-config')
+      if (aiRes.ok) {
+        setAiCfg(await aiRes.json())
+      }
     } catch {}
+  }
+
+  async function handleSaveGeoIP(e) {
+    e.preventDefault()
+    const countries = geoCountriesInput.split(',').map((s) => s.trim().toUpperCase()).filter((s) => s.length === 2)
+    await withBusy('geoip.save', async () => {
+      const res = await apiFetch('/api/v1/security/geoip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: geoCfg.enabled, mode: geoCfg.mode, countries }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal menyimpan aturan GeoIP')
+      pushToast('success', 'Aturan GeoIP Negara berhasil disimpan')
+      loadIntrusionData()
+    })
+  }
+
+  async function handleUpdateGeoDB() {
+    await withBusy('geoip.db', async () => {
+      const res = await apiFetch('/api/v1/security/geoip/update-db', { method: 'POST' })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal mengunduh DB-IP Lite')
+      pushToast('success', 'Database GeoIP DB-IP Lite berhasil diperbarui!')
+      loadIntrusionData()
+    })
+  }
+
+  async function handleSaveAIConfig(e) {
+    e.preventDefault()
+    await withBusy('ai.save', async () => {
+      const res = await apiFetch('/api/v1/security/ai-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: aiCfg.provider,
+          account_id: aiCfg.account_id,
+          model: aiCfg.model,
+          api_key: aiApiKeyInput,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal menyimpan konfigurasi AI')
+      setAiApiKeyInput('')
+      pushToast('success', 'Konfigurasi AI Security Advisor tersimpan')
+      loadIntrusionData()
+    })
+  }
+
+  async function handleRunAIAnalyze() {
+    await withBusy('ai.analyze', async () => {
+      setAiAnalysis('')
+      const res = await apiFetch('/api/v1/security/ai-analyze', { method: 'POST' })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Analisa AI gagal')
+      setAiAnalysis(data.analysis || '')
+      pushToast('success', `Analisa selesai (${data.model})`)
+    })
   }
 
   async function handleUnbanIP(ip) {
@@ -1999,7 +2074,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.24</span>
+            <span>NusaPanel v1.0.25</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3431,7 +3506,7 @@ export default function App() {
                     ) : ipBans.map((b) => (
                       <div key={b.id} className="py-2 flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-mono font-bold text-slate-800">{b.ip}</div>
+                          <div className="font-mono font-bold text-slate-800">{b.ip} {b.country && <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans text-slate-600">{b.country}</span>}</div>
                           <div className="text-[10px] text-slate-500 truncate">{b.reason} • {b.permanent ? 'Permanen' : `Sampai ${new Date(b.banned_until).toLocaleTimeString('id-ID')}`}</div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -3467,6 +3542,53 @@ export default function App() {
                 </div>
               </div>
 
+              {/* GeoIP Country Filter & Top Attacking Countries */}
+              <div className="rounded-xl border border-sky-200/80 bg-sky-50/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-800">GeoIP Country Filter (Khusus Akses Panel :8443 — Aman untuk SSL & Googlebot)</h3>
+                    <p className="text-[11px] text-slate-500">
+                      Status DB Lokal: {geoStatus.mmdb_ready ? <span className="text-emerald-700 font-semibold">✓ DB-IP Lite aktif ({geoStatus.size_mb} MB, offline lookup)</span> : <span className="text-amber-700">Belum diunduh (pakai CF-IPCountry / fallback cache)</span>}
+                    </p>
+                  </div>
+                  <button type="button" onClick={handleUpdateGeoDB} disabled={!!busyKey} className="rounded-xl border border-sky-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50">
+                    {busyKey === 'geoip.db' ? 'Mengunduh...' : 'Update DB GeoIP (Gratis)'}
+                  </button>
+                </div>
+
+                {topCountries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-semibold text-slate-600">Top Negara Penyerang:</span>
+                    {topCountries.map((tc) => (
+                      <span key={tc.country} className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">
+                        {tc.country}: {tc.count}x
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleSaveGeoIP} className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 py-2">
+                    <input type="checkbox" checked={geoCfg.enabled} onChange={(e) => setGeoCfg({ ...geoCfg, enabled: e.target.checked })} />
+                    Aktifkan Filter Negara
+                  </label>
+                  <div>
+                    <label className="text-[10px] font-medium text-slate-500 block mb-1">Mode Filter</label>
+                    <select value={geoCfg.mode} onChange={(e) => setGeoCfg({ ...geoCfg, mode: e.target.value })} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs">
+                      <option value="whitelist">Whitelist (Hanya izinkan negara ini)</option>
+                      <option value="blacklist">Blacklist (Blokir negara ini)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-medium text-slate-500 block mb-1">Kode Negara ISO (pisah koma)</label>
+                    <input type="text" placeholder="ID,SG,MY" value={geoCountriesInput} onChange={(e) => setGeoCountriesInput(e.target.value)} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs font-mono uppercase" />
+                  </div>
+                  <button type="submit" disabled={!!busyKey} className="rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs px-4 py-2">
+                    Simpan Filter Negara
+                  </button>
+                </form>
+              </div>
+
               {/* Log Aktivitas Mencurigakan */}
               <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/85">
                 <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/70 text-xs font-bold text-slate-700">
@@ -3477,20 +3599,22 @@ export default function App() {
                     <tr>
                       <th className="p-2.5">Waktu</th>
                       <th className="p-2.5">IP Address</th>
+                      <th className="p-2.5">Negara</th>
                       <th className="p-2.5">Aksi</th>
                       <th className="p-2.5">Keterangan / Target</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {secLogs.length === 0 ? (
-                      <tr><td colSpan={4} className="p-4 text-center text-slate-400">Belum ada catatan aktivitas keamanan.</td></tr>
+                      <tr><td colSpan={5} className="p-4 text-center text-slate-400">Belum ada catatan aktivitas keamanan.</td></tr>
                     ) : secLogs.map((l) => (
                       <tr key={l.id} className="hover:bg-slate-50/60">
                         <td className="p-2.5 text-[11px] text-slate-500">{new Date(l.created_at).toLocaleString('id-ID')}</td>
                         <td className="p-2.5 font-mono font-semibold text-slate-800">{l.ip_address || '-'}</td>
+                        <td className="p-2.5"><span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">{l.country || '-'}</span></td>
                         <td className="p-2.5">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            l.action.includes('banned') || l.action.includes('ban') ? 'bg-rose-100 text-rose-700'
+                            l.action.includes('banned') || l.action.includes('ban') || l.action.includes('geo_blocked') ? 'bg-rose-100 text-rose-700'
                               : l.action.includes('failed') ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-700'
                           }`}>
@@ -3502,6 +3626,80 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              {/* AI Security Advisor (OpenRouter Free/Paid & Cloudflare Workers AI) */}
+              <div className="rounded-xl border border-violet-200/80 bg-violet-50/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-800">AI Security Advisor (Analisa Pola Serangan On-Demand)</h3>
+                    <p className="text-[11px] text-slate-500">Pilih model Gratis (`:free` / Cloudflare Workers AI) atau model Berbayar OpenRouter sesuai preferensi Anda.</p>
+                  </div>
+                  <button type="button" onClick={handleRunAIAnalyze} disabled={!!busyKey} className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
+                    {busyKey === 'ai.analyze' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+                    {busyKey === 'ai.analyze' ? 'Menganalisa...' : 'Analisa Pola Serangan (AI)'}
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveAIConfig} className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end">
+                  <div>
+                    <label className="text-[10px] font-medium text-slate-500 block mb-1">Provider AI</label>
+                    <select
+                      value={aiCfg.provider}
+                      onChange={(e) => {
+                        const prov = e.target.value
+                        setAiCfg({
+                          ...aiCfg,
+                          provider: prov,
+                          model: prov === 'cloudflare' ? '@cf/meta/llama-3.1-8b-instruct' : 'meta-llama/llama-3.3-70b-instruct:free',
+                        })
+                      }}
+                      className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="openrouter">OpenRouter (Free & Berbayar)</option>
+                      <option value="cloudflare">Cloudflare Workers AI (Free Tier)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-medium text-slate-500 block mb-1">Model Preset / Custom ID</label>
+                    <input
+                      type="text"
+                      list="nusa-ai-models"
+                      value={aiCfg.model}
+                      onChange={(e) => setAiCfg({ ...aiCfg, model: e.target.value })}
+                      placeholder="Pilih atau ketik model ID..."
+                      className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <datalist id="nusa-ai-models">
+                      <option value="meta-llama/llama-3.3-70b-instruct:free">OpenRouter Free — Llama 3.3 70B</option>
+                      <option value="google/gemma-2-9b-it:free">OpenRouter Free — Gemma 2 9B</option>
+                      <option value="qwen/qwen-2.5-72b-instruct:free">OpenRouter Free — Qwen 2.5 72B</option>
+                      <option value="openai/gpt-4o-mini">OpenRouter Berbayar — GPT-4o Mini</option>
+                      <option value="anthropic/claude-3.5-sonnet">OpenRouter Berbayar — Claude 3.5 Sonnet</option>
+                      <option value="google/gemini-2.5-flash">OpenRouter Berbayar — Gemini 2.5 Flash</option>
+                      <option value="@cf/meta/llama-3.1-8b-instruct">Cloudflare AI — Llama 3.1 8B</option>
+                    </datalist>
+                  </div>
+                  {aiCfg.provider === 'cloudflare' && (
+                    <div>
+                      <label className="text-[10px] font-medium text-slate-500 block mb-1">Cloudflare Account ID</label>
+                      <input type="text" value={aiCfg.account_id} onChange={(e) => setAiCfg({ ...aiCfg, account_id: e.target.value })} placeholder="Account ID" className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs font-mono" />
+                    </div>
+                  )}
+                  <div>
+                    <label className="text-[10px] font-medium text-slate-500 block mb-1">API Key {aiCfg.has_api_key ? '(Tersimpan — kosongkan jika tetap)' : ''}</label>
+                    <input type="password" value={aiApiKeyInput} onChange={(e) => setAiApiKeyInput(e.target.value)} placeholder="sk-or-... / CF Token" className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs" />
+                  </div>
+                  <button type="submit" disabled={!!busyKey} className="rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs px-4 py-2">
+                    Simpan Config AI
+                  </button>
+                </form>
+
+                {aiAnalysis && (
+                  <div className="rounded-xl border border-violet-200 bg-white/95 p-4 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                    {aiAnalysis}
+                  </div>
+                )}
               </div>
             </div>
           </div>
