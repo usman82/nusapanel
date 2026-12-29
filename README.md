@@ -31,14 +31,18 @@ Cocok untuk developer Laravel, WordPress, Node.js (WhatsApp Gateway / API), Go, 
    * Mendukung **PHP 8.2, 8.3, 8.4** dengan PHP-FPM Pool terisolasi, Web GUI editor `php.ini`, serta **Manajer Ekstensi PHP** 1-klik (`gd`, `imagick`, `intl`, `bcmath`, `opcache`, `exif`, `soap`, `xsl`, `redis`, `gmp`, `imap`, `ldap`, `calendar`) untuk kebutuhan grafik, cetak PDF, dokumen Excel/Word, dan cache.
 5. **App Runtimes Modern (Node.js, Go, Rust) + Redis:**
    * Menjalankan aplikasi daemon (seperti WhatsApp Gateway, bot, API Go/Rust, SSR) via `systemd` + Reverse Proxy WebSocket, serta installer **Redis Cache Server**.
-6. **Multi-Database & Adminer:**
-   * Mendukung **MariaDB**, **PostgreSQL**, dan **SQLite** dengan tombol buka/tutup **Remote Access** + **Adminer** (Import/Export SQL ringan).
-7. **File Manager Aman, Pure-FTPd & Quick App Auto-Installer:**
+6. **Multi-Database & NusaPanel Database Studio (Adminer Tertanam):**
+   * Mendukung **MariaDB**, **PostgreSQL**, dan **SQLite** dengan auto-generator username & strong password, tombol buka/tutup **Remote Access**, serta **Database Studio (Adminer)** yang terintegrasi langsung di dalam panel.
+7. **Backup & Restore per Domain (Lokal, Google Drive OAuth2, & Jadwal Otomatis):**
+   * Backup **Full (`public_html` + Database)**, **Files saja**, atau **Database saja**, dikelompokkan rapi per domain, dengan tujuan **Lokal**, **Google Drive (`drive.file` per folder domain)**, atau **Lokal + Google Drive**, jadwal otomatis (*Hourly / Daily / Weekly*), retensi, dan **1-Click Restore**.
+8. **Delegasi Hak Akses User per Domain (*Domain Access Control*):**
+   * Admin/pemilik website dapat memberikan akses domain tertentu ke user lain (`editor` / `viewer`) atau membuatkan website langsung atas nama user lain, tanpa membuka akses ke domain lain.
+9. **File Manager Aman, Pure-FTPd & Quick App Auto-Installer:**
    * Upload file biner *byte-identical*, editor kode, `chmod`, rename/copy/move, compress/extract ZIP *anti-Zip-Slip*, dan **Auto-Install** langsung ke domain untuk **WordPress**, **Laravel (`13.x`, `12.x`, `11.x`)**, **Adminer**, serta **Git Deploy**.
-8. **Auto SSL & Firewall Terintegrasi:**
-   * Sertifikat gratis **Let's Encrypt** dengan **Auto-Renewal** + upload **Custom/Paid SSL**, serta integrasi **FirewallD** & **CSF** (profil *Standard* vs *Powerful*, port range, IP whitelist/block CIDR).
-9. **PowerDNS (Opsional), SMTP Relay & Keamanan Login:**
-   * Manajemen zona DNS lokal (bisa dilewati jika memakai Cloudflare), notifikasi **SMTP Relay**, fitur **Lupa Password** via email, **CAPTCHA** opsional (*Offline Built-in*, *Cloudflare Turnstile*, atau *Google reCAPTCHA*), serta **auto-generate password SuperAdmin unik** setiap kali instalasi di server baru.
+10. **Auto SSL, Firewall, Auto-Ban, GeoIP & AI Security Advisor:**
+    * Sertifikat gratis **Let's Encrypt** + **Auto-Renewal**, SSL untuk domain panel sendiri, **FirewallD & CSF**, **Auto-Ban 3x salah login (blokir 2 jam + Auto-Unban)**, **IP Whitelist**, **GeoIP Country Filter (DB-IP Lite)** khusus akses panel, dan **AI Security Advisor** (*on-demand* via OpenRouter Free/Berbayar atau Cloudflare Workers AI).
+11. **PowerDNS (Opsional), SMTP Relay & Keamanan Login:**
+    * Manajemen zona DNS lokal (bisa dilewati jika memakai Cloudflare), notifikasi **SMTP Relay**, fitur **Lupa Password** via email, **CAPTCHA** opsional (*Offline Built-in*, *Cloudflare Turnstile*, atau *Google reCAPTCHA*), serta **auto-generate password SuperAdmin unik** setiap kali instalasi di server baru.
 
 ---
 
@@ -121,6 +125,15 @@ curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/insta
   CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /usr/local/bin/panel-web ./cmd/panel-web
   sudo systemctl restart panel-agent panel-web
   ```
+
+---
+
+## Fitur Baru yang Sudah Rilis (Terbaru: `v1.0.25`)
+
+- **`v1.0.25` — GeoIP Country Filter & AI Security Advisor:** Filter akses panel berdasarkan negara (**DB-IP Country Lite** offline + `CF-IPCountry`), label negara & statistik *Top Negara Penyerang* di log keamanan, serta **AI Security Advisor** (*on-demand* via OpenRouter Free/Berbayar atau Cloudflare Workers AI).
+- **`v1.0.24` — Intrusion Log, Auto-Ban & Whitelist Manager:** Catatan aktivitas login mencurigakan, **Auto-Ban 3x salah login selama 2 jam**, goroutine **Auto-Unban** otomatis tiap 1 menit, serta tombol **Lepas Blokir** & **Whitelist IP** admin.
+- **`v1.0.22` – `v1.0.23` — Domain Access Control & Polishing UI Modern:** Delegasi hak akses user per domain (`website_members`), pemilihan pemilik akun saat membuat website, ubah password mandiri, *Glassmorphism* dialog modal & toast notifications, serta *Setup Wizard* otomatis tidak mencentang ulang paket yang sudah terpasang.
+- **`v1.0.17` – `v1.0.21` — Backup & Restore Lengkap + Database Studio:** Backup `public_html` + DB (Lokal & Google Drive OAuth2 per domain), jadwal & retensi otomatis, 1-Click Restore aman (*anti-Tar-Slip*), pengelompokan daftar backup per domain, serta perbaikan UI **NusaPanel Database Studio** (Adminer tertanam).
 
 ---
 
