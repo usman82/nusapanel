@@ -1303,23 +1303,32 @@ export default function App() {
   async function handleCreateBackup(e) {
     e.preventDefault()
     const targetDomain = backupDomain || (websites[0]?.domain || '')
-    if (!targetDomain) return setBackupMsg('Pilih domain terlebih dahulu')
+    if (!targetDomain) return setBackupMsg('❌ Pilih domain terlebih dahulu')
     await withBusy('backup.create', async () => {
       setBackupMsg('')
-      const res = await apiFetch('/api/v1/backups', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          domain: targetDomain,
-          scope: backupScope,
-          destination: backupDest,
-          db_name: backupDBName,
-        }),
-      })
-      const data = await res.json()
-      if (!res.ok) return setBackupMsg(data.error || 'Gagal membuat backup')
-      setBackupMsg(`✅ Backup ${targetDomain} (${backupScope} → ${backupDest}) berhasil dibuat!`)
-      loadBackups(backupFilterDomain)
+      try {
+        const res = await apiFetch('/api/v1/backups', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            domain: targetDomain,
+            scope: backupScope,
+            destination: backupDest,
+            db_name: backupDBName,
+          }),
+        })
+        let data = {}
+        try { data = await res.json() } catch {}
+        if (!res.ok) {
+          setBackupMsg('❌ ' + (data.error || `Gagal membuat backup (HTTP ${res.status})`))
+          loadBackups(backupFilterDomain)
+          return
+        }
+        setBackupMsg(`✅ Backup ${targetDomain} (${backupScope} → ${backupDest}) berhasil dibuat!`)
+        loadBackups(backupFilterDomain)
+      } catch (err) {
+        setBackupMsg('❌ Gagal menghubungi server saat backup: ' + (err?.message || 'timeout/network error'))
+      }
     })
   }
 
@@ -2687,7 +2696,7 @@ export default function App() {
             </div>
 
             {backupMsg && (
-              <div className="text-xs px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">
+              <div className={`text-xs px-4 py-2.5 rounded-xl border ${backupMsg.startsWith('❌') || backupMsg.toLowerCase().includes('gagal') ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
                 {backupMsg}
               </div>
             )}

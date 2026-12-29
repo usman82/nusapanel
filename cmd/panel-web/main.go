@@ -2334,8 +2334,21 @@ func runBackupJob(store *db.Store, agentClient *ipc.Client, site *db.Website, ow
 		if err != nil {
 			if destination == "gdrive" {
 				_ = agentClient.Call("backup.delete_file", map[string]any{"archive_path": res.ArchivePath}, nil)
+				return nil, err
 			}
-			return nil, err
+			// destination == "both": keep local backup record so it isn't lost
+			_, _ = store.CreateBackupRecord(db.BackupRecord{
+				UserID:      site.UserID,
+				Domain:      site.Domain,
+				Scope:       scope,
+				Destination: "local",
+				FilePath:    localPath,
+				SizeBytes:   res.SizeBytes,
+				DBName:      dbName,
+				DBEngine:    dbEngine,
+				Status:      "local_only",
+			})
+			return nil, fmt.Errorf("backup lokal tersimpan, tetapi upload Google Drive gagal: %w", err)
 		}
 		gdriveFileID = fileID
 		if destination == "gdrive" {

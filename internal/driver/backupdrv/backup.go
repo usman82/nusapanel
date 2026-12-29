@@ -39,12 +39,16 @@ func CreateBackup(domain, user, scope, dbName, dbEngine string) (string, int64, 
 		scope = "full"
 	}
 
+	if err := os.MkdirAll(BackupRootDir, 0o750); err != nil {
+		return "", 0, err
+	}
 	destDir := filepath.Join(BackupRootDir, domain)
 	if err := os.MkdirAll(destDir, 0o750); err != nil {
 		return "", 0, err
 	}
 	if grp, err := osuser.LookupGroup("paneluser"); err == nil {
 		if gid, err := strconv.Atoi(grp.Gid); err == nil {
+			_ = os.Chown(BackupRootDir, -1, gid)
 			_ = os.Chown(destDir, -1, gid)
 		}
 	}
@@ -89,8 +93,12 @@ func CreateBackup(domain, user, scope, dbName, dbEngine string) (string, int64, 
 	}
 
 	if out, err := exec.Command("tar", tarArgs...).CombinedOutput(); err != nil {
-		_ = os.Remove(archivePath)
-		return "", 0, fmt.Errorf("tar create: %s: %w", string(out), err)
+		var exitErr *exec.ExitError
+		// GNU tar exits with 1 when a file changes while being archived; archive is still valid.
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			_ = os.Remove(archivePath)
+			return "", 0, fmt.Errorf("tar create: %s: %w", string(out), err)
+		}
 	}
 	_ = os.Chmod(archivePath, 0o640)
 	if grp, err := osuser.LookupGroup("paneluser"); err == nil {
