@@ -1810,14 +1810,92 @@ func main() {
 		if wl == nil {
 			wl = []db.IPWhitelist{}
 		}
+		// Build aggregated per-IP attack summary table
+		type attackRow struct {
+			IP       string    `json:"ip"`
+			Country  string    `json:"country"`
+			Count    int       `json:"count"`
+			Method   string    `json:"method"`
+			Target   string    `json:"target"`
+			Status   string    `json:"status"`
+			LastSeen time.Time `json:"last_seen"`
+		}
+		bannedSet := map[string]string{}
+		for _, b := range banViews {
+			if b.Permanent {
+				bannedSet[b.IP] = "Diblokir Permanen"
+			} else {
+				bannedSet[b.IP] = "Auto-Ban 2 Jam"
+			}
+		}
+		aggMap := map[string]*attackRow{}
+		for _, l := range logViews {
+			if l.IPAddress == "" {
+				continue
+			}
+			isAttack := strings.Contains(l.Action, "failed") || strings.Contains(l.Action, "ban") || strings.Contains(l.Action, "geo_blocked")
+			if !isAttack {
+				continue
+			}
+			method := "Percobaan Login Gagal"
+			if strings.Contains(l.Action, "geo_blocked") {
+				method = "Blokir GeoIP Negara"
+			} else if strings.Contains(l.Action, "login_banned") {
+				method = "Brute-Force (Auto-Ban)"
+			} else if strings.Contains(l.Action, "ip.ban") {
+				method = "Blokir Manual Admin"
+			}
+			row, exists := aggMap[l.IPAddress]
+			if !exists {
+				st := "Pantau"
+				if bs, ok := bannedSet[l.IPAddress]; ok {
+					st = bs
+				} else if store.IsIPWhitelisted(l.IPAddress) {
+					st = "Whitelist"
+				}
+				aggMap[l.IPAddress] = &attackRow{
+					IP:       l.IPAddress,
+					Country:  l.Country,
+					Count:    1,
+					Method:   method,
+					Target:   l.Target,
+					Status:   st,
+					LastSeen: l.CreatedAt,
+				}
+			} else {
+				row.Count++
+				if l.CreatedAt.After(row.LastSeen) {
+					row.LastSeen = l.CreatedAt
+					row.Method = method
+					if l.Target != "" {
+						row.Target = l.Target
+					}
+				}
+			}
+		}
+		attackSummary := make([]attackRow, 0, len(aggMap))
+		for _, r := range aggMap {
+			attackSummary = append(attackSummary, *r)
+		}
+		for i := 0; i < len(attackSummary); i++ {
+			for j := i + 1; j < len(attackSummary); j++ {
+				if attackSummary[j].Count > attackSummary[i].Count {
+					attackSummary[i], attackSummary[j] = attackSummary[j], attackSummary[i]
+				}
+			}
+		}
+		if len(attackSummary) > 25 {
+			attackSummary = attackSummary[:25]
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"logs":          logViews,
-			"bans":          banViews,
-			"whitelist":     wl,
-			"top_countries": topCountries,
-			"geoip_config":  loadGeoIPConfig(store),
-			"geoip_status":  geoSvc.Status(),
-			"your_ip":       clientIP(r),
+			"logs":           logViews,
+			"bans":           banViews,
+			"whitelist":      wl,
+			"top_countries":  topCountries,
+			"attack_summary": attackSummary,
+			"geoip_config":   loadGeoIPConfig(store),
+			"geoip_status":   geoSvc.Status(),
+			"your_ip":        clientIP(r),
 		})
 	}))
 
@@ -1937,11 +2015,13 @@ func main() {
 			writeErr(w, http.StatusBadGateway, "analisa AI gagal", err)
 			return
 		}
+		structured := parseAISecurityJSON(analysis)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"provider": aiCfg.Provider,
-			"model":    aiCfg.Model,
-			"analysis": analysis,
+			"ok":         true,
+			"provider":   aiCfg.Provider,
+			"model":      aiCfg.Model,
+			"analysis":   analysis,
+			"structured": structured,
 		})
 	}))
 
@@ -3086,7 +3166,8 @@ func saveAISecurityConfig(store *db.Store, cfg aiSecurityConfig) error {
 }
 
 func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary string) (string, error) {
-	systemPrompt := "Anda adalah analis keamanan server Linux & Web Control Panel. Analisa ringkasan log serangan berikut secara singkat, tajam, dan praktis dalam Bahasa Indonesia. Sebutkan: (1) pola serangan utama (brute-force terdistribusi, scanner bot, atau target akun tertentu), (2) negara/IP paling berisiko, dan (3) 3 langkah mitigasi konkret di NusaPanel (misal GeoIP country whitelist, blokir IP/CIDR, Turnstile, atau ganti port/SSH key)."
+	systemPrompt := `Anda adalah analis keamanan server Linux & Web Control Panel. Analisa ringkasan log serangan berikut dalam Bahasa Indonesia. Jawab HANYA dengan JSON valid (tanpa markdown) mengikuti struktur persis ini:
+{"summary":"ringkasan singkat 2 kalimat","rows":[{"ip":"1.2.3.4","country":"CN","count":5,"method":"Brute-force login","risk":"Tinggi","action":"Blokir IP/CIDR"}],"recommendations":["langkah mitigasi 1","langkah mitigasi 2","langkah mitigasi 3"]}`
 
 	client := &http.Client{Timeout: 45 * time.Second}
 	if cfg.Provider == "cloudflare" {
@@ -3173,4 +3254,43 @@ func runAISecurityAnalysis(ctx context.Context, cfg aiSecurityConfig, summary st
 		return "", fmt.Errorf("openrouter HTTP %d: empty response", resp.StatusCode)
 	}
 	return out.Choices[0].Message.Content, nil
+}
+
+type aiAnalysisRow struct {
+	IP      string `json:"ip"`
+	Country string `json:"country"`
+	Count   int    `json:"count"`
+	Method  string `json:"method"`
+	Risk    string `json:"risk"`
+	Action  string `json:"action"`
+}
+
+type aiAnalysisStructured struct {
+	Summary         string          `json:"summary"`
+	Rows            []aiAnalysisRow `json:"rows"`
+	Recommendations []string        `json:"recommendations"`
+}
+
+func parseAISecurityJSON(raw string) *aiAnalysisStructured {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "```json")
+	s = strings.TrimPrefix(s, "```")
+	s = strings.TrimSuffix(s, "```")
+	s = strings.TrimSpace(s)
+	if start := strings.Index(s, "{"); start >= 0 {
+		if end := strings.LastIndex(s, "}"); end > start {
+			s = s[start : end+1]
+		}
+	}
+	var parsed aiAnalysisStructured
+	if err := json.Unmarshal([]byte(s), &parsed); err != nil {
+		return nil
+	}
+	if parsed.Rows == nil {
+		parsed.Rows = []aiAnalysisRow{}
+	}
+	if parsed.Recommendations == nil {
+		parsed.Recommendations = []string{}
+	}
+	return &parsed
 }

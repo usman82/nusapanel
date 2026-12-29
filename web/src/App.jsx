@@ -217,6 +217,8 @@ export default function App() {
   const [aiCfg, setAiCfg] = useState({ provider: 'openrouter', account_id: '', model: 'meta-llama/llama-3.3-70b-instruct:free', has_api_key: false })
   const [aiApiKeyInput, setAiApiKeyInput] = useState('')
   const [aiAnalysis, setAiAnalysis] = useState('')
+  const [aiStructured, setAiStructured] = useState(null)
+  const [attackSummary, setAttackSummary] = useState([])
 
   // SMTP
   const [smtpHost, setSmtpHost] = useState('')
@@ -487,6 +489,7 @@ export default function App() {
         setIpBans(d.bans || [])
         setIpWhitelist(d.whitelist || [])
         setTopCountries(d.top_countries || [])
+        setAttackSummary(d.attack_summary || [])
         if (d.geoip_config) {
           setGeoCfg(d.geoip_config)
           setGeoCountriesInput((d.geoip_config.countries || []).join(','))
@@ -551,10 +554,12 @@ export default function App() {
   async function handleRunAIAnalyze() {
     await withBusy('ai.analyze', async () => {
       setAiAnalysis('')
+      setAiStructured(null)
       const res = await apiFetch('/api/v1/security/ai-analyze', { method: 'POST' })
       const data = await res.json()
       if (!res.ok) return pushToast('error', data.error || 'Analisa AI gagal')
       setAiAnalysis(data.analysis || '')
+      setAiStructured(data.structured || null)
       pushToast('success', `Analisa selesai (${data.model})`)
     })
   }
@@ -2074,7 +2079,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.25</span>
+            <span>NusaPanel v1.0.26</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3589,6 +3594,45 @@ export default function App() {
                 </form>
               </div>
 
+              {/* Ringkasan Pola Serangan per IP (Tabel Terstruktur) */}
+              <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/85">
+                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/70 text-xs font-bold text-slate-700">
+                  Ringkasan Pola Serangan per IP ({attackSummary.length})
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="p-2.5">IP Address</th>
+                      <th className="p-2.5">Negara</th>
+                      <th className="p-2.5">Jumlah Serangan</th>
+                      <th className="p-2.5">Metode</th>
+                      <th className="p-2.5">Target</th>
+                      <th className="p-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {attackSummary.length === 0 ? (
+                      <tr><td colSpan={6} className="p-4 text-center text-slate-400">Belum ada pola serangan tercatat.</td></tr>
+                    ) : attackSummary.map((r) => (
+                      <tr key={r.ip} className="hover:bg-slate-50/60">
+                        <td className="p-2.5 font-mono font-bold text-slate-800">{r.ip}</td>
+                        <td className="p-2.5"><span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">{r.country || '-'}</span></td>
+                        <td className="p-2.5 font-bold text-rose-700">{r.count}x</td>
+                        <td className="p-2.5 text-slate-700">{r.method}</td>
+                        <td className="p-2.5 font-mono text-[11px] text-slate-500">{r.target || '-'}</td>
+                        <td className="p-2.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            r.status.includes('Blokir') || r.status.includes('Ban') ? 'bg-rose-100 text-rose-700'
+                              : r.status === 'Whitelist' ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}>{r.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
               {/* Log Aktivitas Mencurigakan */}
               <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white/85">
                 <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/70 text-xs font-bold text-slate-700">
@@ -3695,7 +3739,57 @@ export default function App() {
                   </button>
                 </form>
 
-                {aiAnalysis && (
+                {aiStructured ? (
+                  <div className="space-y-3 rounded-xl border border-violet-200 bg-white/95 p-4 text-xs">
+                    {aiStructured.summary && (
+                      <div className="text-slate-700 leading-relaxed font-medium bg-violet-50/60 border border-violet-100 rounded-lg px-3 py-2">
+                        {aiStructured.summary}
+                      </div>
+                    )}
+                    {Array.isArray(aiStructured.rows) && aiStructured.rows.length > 0 && (
+                      <div className="overflow-x-auto rounded-lg border border-slate-200/80">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-violet-50/80 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                            <tr>
+                              <th className="p-2.5">IP Address</th>
+                              <th className="p-2.5">Negara</th>
+                              <th className="p-2.5">Jumlah</th>
+                              <th className="p-2.5">Metode</th>
+                              <th className="p-2.5">Risiko</th>
+                              <th className="p-2.5">Rekomendasi Aksi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {aiStructured.rows.map((row, idx) => (
+                              <tr key={idx} className="hover:bg-violet-50/30">
+                                <td className="p-2.5 font-mono font-bold text-slate-800">{row.ip || '-'}</td>
+                                <td className="p-2.5"><span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">{row.country || '-'}</span></td>
+                                <td className="p-2.5 font-bold text-rose-700">{row.count ?? '-'}x</td>
+                                <td className="p-2.5 text-slate-700">{row.method || '-'}</td>
+                                <td className="p-2.5">
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    String(row.risk).toLowerCase().includes('tinggi') ? 'bg-rose-100 text-rose-700'
+                                      : String(row.risk).toLowerCase().includes('sedang') ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                  }`}>{row.risk || '-'}</span>
+                                </td>
+                                <td className="p-2.5 text-slate-600">{row.action || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {Array.isArray(aiStructured.recommendations) && aiStructured.recommendations.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-bold text-slate-700">Langkah Mitigasi Disarankan:</div>
+                        <ul className="list-disc list-inside space-y-0.5 text-slate-600">
+                          {aiStructured.recommendations.map((rec, i) => <li key={i}>{rec}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ) : aiAnalysis && (
                   <div className="rounded-xl border border-violet-200 bg-white/95 p-4 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
                     {aiAnalysis}
                   </div>
