@@ -217,6 +217,7 @@ export default function App() {
   const [aiCfg, setAiCfg] = useState({ provider: 'openrouter', account_id: '', model: 'meta-llama/llama-3.3-70b-instruct:free', has_api_key: false })
   const [aiApiKeyInput, setAiApiKeyInput] = useState('')
   const [aiAnalysis, setAiAnalysis] = useState('')
+  const [aiError, setAiError] = useState('')
   const [aiStructured, setAiStructured] = useState(null)
   const [attackSummary, setAttackSummary] = useState([])
 
@@ -570,13 +571,31 @@ export default function App() {
   async function handleRunAIAnalyze() {
     await withBusy('ai.analyze', async () => {
       setAiAnalysis('')
+      setAiError('')
       setAiStructured(null)
-      const res = await apiFetch('/api/v1/security/ai-analyze', { method: 'POST' })
-      const data = await res.json()
-      if (!res.ok) return pushToast('error', data.error || 'Analisa AI gagal')
-      setAiAnalysis(data.analysis || '')
-      setAiStructured(data.structured || null)
-      pushToast('success', `Analisa selesai (${data.model})`)
+      try {
+        const res = await apiFetch('/api/v1/security/ai-analyze', { method: 'POST' })
+        let data = {}
+        try { data = await res.json() } catch {}
+        if (!res.ok) {
+          const msg = data.error || `Analisa AI gagal (HTTP ${res.status})`
+          setAiError(msg)
+          return pushToast('error', msg)
+        }
+        setAiAnalysis(data.analysis || '')
+        const st = data.structured
+        if (st && (st.summary || (Array.isArray(st.rows) && st.rows.length > 0))) {
+          setAiStructured(st)
+        } else {
+          setAiStructured(null)
+          if (!data.analysis) setAiError('AI mengembalikan respons kosong.')
+        }
+        pushToast('success', `Analisa selesai (${data.model})`)
+      } catch (err) {
+        const msg = 'Gagal menghubungi server: ' + (err?.message || 'timeout')
+        setAiError(msg)
+        pushToast('error', msg)
+      }
     })
   }
 
@@ -2095,7 +2114,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.28</span>
+            <span>NusaPanel v1.0.29</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3766,6 +3785,12 @@ export default function App() {
                     Simpan Config AI
                   </button>
                 </form>
+
+                {aiError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                    ❌ {aiError}
+                  </div>
+                )}
 
                 {aiStructured ? (
                   <div className="space-y-3 rounded-xl border border-violet-200 bg-white/95 p-4 text-xs">
