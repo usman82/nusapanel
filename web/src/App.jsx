@@ -1662,10 +1662,10 @@ export default function App() {
     setUploadQueue((prev) => [...prev, ...arr])
   }
 
-  function uploadWithProgress(formData, onProgress) {
+  function uploadWithProgress(url, formData, onProgress) {
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest()
-      xhr.open('POST', '/api/v1/files/upload', true)
+      xhr.open('POST', url, true)
       xhr.withCredentials = true
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {
@@ -1684,6 +1684,35 @@ export default function App() {
     })
   }
 
+  async function uploadFileChunked(fileObj, onProgress) {
+    const CHUNK_SIZE = 4 * 1024 * 1024 // 4 MB per chunk (lolos batas 100MB Cloudflare)
+    if (fileObj.size <= CHUNK_SIZE) {
+      const fd = new FormData()
+      fd.append('file', fileObj)
+      fd.append('dir', filePath)
+      return uploadWithProgress('/api/v1/files/upload', fd, onProgress)
+    }
+    const totalChunks = Math.ceil(fileObj.size / CHUNK_SIZE)
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const start = idx * CHUNK_SIZE
+      const end = Math.min(fileObj.size, start + CHUNK_SIZE)
+      const blob = fileObj.slice(start, end)
+      const fd = new FormData()
+      fd.append('file', blob, fileObj.name)
+      fd.append('dir', filePath)
+      fd.append('filename', fileObj.name)
+      fd.append('chunk_index', String(idx))
+      fd.append('total_chunks', String(totalChunks))
+      fd.append('total_size', String(fileObj.size))
+      const res = await uploadWithProgress('/api/v1/files/upload-chunk', fd, (chunkPct) => {
+        const overall = Math.min(99, Math.round(((idx + chunkPct / 100) / totalChunks) * 100))
+        onProgress(overall)
+      })
+      if (!res.ok) return res
+    }
+    return { ok: true, status: 200, error: '' }
+  }
+
   async function handleUploadAllQueue() {
     if (uploadQueue.length === 0) return
     setUploadNotice('')
@@ -1692,10 +1721,7 @@ export default function App() {
       for (let i = 0; i < uploadQueue.length; i++) {
         if (uploadQueue[i].status === 'done') continue
         setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: 'uploading', progress: 0, error: '' } : it)))
-        const fd = new FormData()
-        fd.append('file', uploadQueue[i].file)
-        fd.append('dir', filePath)
-        const res = await uploadWithProgress(fd, (pct) => {
+        const res = await uploadFileChunked(uploadQueue[i].file, (pct) => {
           setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, progress: pct } : it)))
         })
         if (!res.ok) allOk = false
@@ -2283,7 +2309,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.37</span>
+            <span>NusaPanel v1.0.38</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">

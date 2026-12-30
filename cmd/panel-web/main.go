@@ -1721,6 +1721,64 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("POST /api/v1/files/upload-chunk", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid chunk form"})
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "chunk file required"})
+			return
+		}
+		defer file.Close()
+		b, err := io.ReadAll(io.LimitReader(file, 8<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "failed to read chunk", err)
+			return
+		}
+		chunkIdx, _ := strconv.Atoi(r.FormValue("chunk_index"))
+		totalSize, _ := strconv.ParseInt(r.FormValue("total_size"), 10, 64)
+		fname := strings.TrimSpace(r.FormValue("filename"))
+		if fname == "" {
+			fname = hdr.Filename
+		}
+		fname = filepath.Base(fname)
+		dirClean := strings.TrimLeft(filepath.ToSlash(filepath.Clean("/"+r.FormValue("dir"))), "/")
+		u := auth.UserFromContext(r.Context())
+		if chunkIdx == 0 {
+			if parts := strings.SplitN(dirClean, "/", 2); len(parts) > 0 && parts[0] != "" && parts[0] != "." {
+				if site, serr := store.GetWebsiteForUser(parts[0], u.ID, isPrivileged(u)); serr == nil && site.QuotaStorageMB > 0 {
+					ownerUser, _ := store.GetUsernameByID(site.UserID)
+					if ownerUser == "" {
+						ownerUser = u.Username
+					}
+					var usage struct {
+						StorageUsedMB float64 `json:"storage_used_mb"`
+					}
+					if agentClient.Call("site.usage", map[string]any{"domain": site.Domain, "user": ownerUser}, &usage) == nil {
+						if usage.StorageUsedMB+(float64(totalSize)/1024/1024) > float64(site.QuotaStorageMB) {
+							writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("Kuota storage domain %s (%d MB) sudah penuh", site.Domain, site.QuotaStorageMB)})
+							return
+						}
+					}
+				}
+			}
+		}
+		relPath := filepath.Join(r.FormValue("dir"), fname)
+		if err := agentClient.CallWithTimeout("file.write_chunk", map[string]any{
+			"user":        u.Username,
+			"rel_path":    relPath,
+			"content_b64": base64.StdEncoding.EncodeToString(b),
+			"reset":       chunkIdx == 0,
+		}, nil, 60*time.Second); err != nil {
+			writeErr(w, http.StatusBadGateway, "upload chunk failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("POST /api/v1/files/upload", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 33<<20)
 		if err := r.ParseMultipartForm(32 << 20); err != nil {

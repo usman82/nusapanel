@@ -1114,6 +1114,28 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "file.write_chunk":
+		var p struct {
+			User       string `json:"user"`
+			RelPath    string `json:"rel_path"`
+			ContentB64 string `json:"content_b64"`
+			Reset      bool   `json:"reset"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		raw, err := base64.StdEncoding.DecodeString(p.ContentB64)
+		if err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid base64 chunk"}
+		}
+		if err := filedrv.WriteChunk(filepath.Join("/home", p.User, "web"), p.RelPath, raw, p.Reset); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	case "file.mkdir":
 		var p struct {
 			User    string `json:"user"`

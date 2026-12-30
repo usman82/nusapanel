@@ -121,6 +121,29 @@ func WriteFile(baseDir, relPath, content string) error {
 	return WriteBytes(baseDir, relPath, []byte(content))
 }
 
+func WriteChunk(baseDir, relPath string, data []byte, reset bool) error {
+	target, err := SafeJoin(baseDir, relPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	flags := os.O_CREATE | os.O_WRONLY
+	if reset {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_APPEND
+	}
+	f, err := os.OpenFile(target, flags, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	_ = f.Close()
+	return werr
+}
+
 func DeletePath(baseDir, relPath string) error {
 	target, err := SafeJoin(baseDir, relPath)
 	if err != nil {
