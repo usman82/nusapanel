@@ -164,6 +164,7 @@ export default function App() {
   const [dbNewPassInput, setDbNewPassInput] = useState('')
   const [uploadQueue, setUploadQueue] = useState([])
   const [uploadNotice, setUploadNotice] = useState('')
+  const [isUploading, setIsUploading] = useState(false)
   const [extractModal, setExtractModal] = useState(null)
   const [ftpUser, setFtpUser] = useState('')
   const [ftpSubDir, setFtpSubDir] = useState('')
@@ -1693,6 +1694,8 @@ export default function App() {
         resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, error: data.error || '' })
       }
       xhr.onerror = () => resolve({ ok: false, status: 0, error: 'Koneksi terputus saat upload' })
+      xhr.onabort = () => resolve({ ok: false, status: 0, error: 'Upload dibatalkan' })
+      xhr.ontimeout = () => resolve({ ok: false, status: 408, error: 'Upload timeout (koneksi terlalu lambat)' })
       xhr.send(formData)
     })
   }
@@ -1727,9 +1730,10 @@ export default function App() {
   }
 
   async function handleUploadAllQueue() {
-    if (uploadQueue.length === 0) return
+    if (isUploading || uploadQueue.length === 0) return
+    setIsUploading(true)
     setUploadNotice('')
-    await withBusy('file.upload', async () => {
+    try {
       let allOk = true
       for (let i = 0; i < uploadQueue.length; i++) {
         if (uploadQueue[i].status === 'done') continue
@@ -1762,7 +1766,13 @@ export default function App() {
         setUploadNotice('❌ Sebagian upload gagal. Periksa pesan error pada daftar file di atas.')
         pushToast('error', 'Ada file yang gagal diupload')
       }
-    })
+    } catch (err) {
+      const msg = err?.message || 'Terjadi kesalahan saat memulai upload'
+      setUploadNotice(`❌ ${msg}`)
+      pushToast('error', msg)
+    } finally {
+      setIsUploading(false)
+    }
   }
 
   async function handleSaveEditingFile() {
@@ -4396,7 +4406,7 @@ export default function App() {
             >
               <div className="text-base font-bold text-slate-800">Drop Files Here</div>
               <div className="text-xs text-slate-500 mt-1">atau klik untuk memilih banyak file sekaligus</div>
-              <input type="file" multiple onChange={(e) => handleQueueFiles(e.target.files)} className="hidden" />
+              <input type="file" multiple onChange={(e) => { handleQueueFiles(e.target.files); e.target.value = '' }} className="hidden" />
             </label>
             {uploadQueue.length > 0 && (
               <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
@@ -4437,10 +4447,10 @@ export default function App() {
               </div>
             )}
             <div className="flex justify-end gap-2">
-              <button onClick={() => { setUploadQueue([]); setUploadNotice('') }} disabled={busyKey === 'file.upload'} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 disabled:opacity-50">Remove all</button>
-              <button onClick={handleUploadAllQueue} disabled={busyKey === 'file.upload' || uploadQueue.length === 0} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
-                {busyKey === 'file.upload' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {busyKey === 'file.upload' ? 'Mengupload...' : 'Upload all'}
+              <button type="button" onClick={() => { setUploadQueue([]); setUploadNotice('') }} disabled={isUploading} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 disabled:opacity-50">Remove all</button>
+              <button type="button" onClick={handleUploadAllQueue} disabled={isUploading || uploadQueue.length === 0} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
+                {isUploading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {isUploading ? 'Mengupload...' : 'Upload all'}
               </button>
             </div>
           </div>
