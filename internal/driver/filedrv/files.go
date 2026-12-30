@@ -1,7 +1,9 @@
 package filedrv
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -206,60 +208,165 @@ func CompressZip(baseDir, relPath, zipRel string) error {
 
 // ExtractZip safely extracts a zip archive using archive/zip with Zip-Slip and zip-bomb limits.
 func ExtractZip(baseDir, zipRel, destDirRel string) error {
-	src, err := SafeJoin(baseDir, zipRel)
+	_, _, err := ExtractArchive(baseDir, zipRel, destDirRel)
+	return err
+}
+
+// ExtractArchive safely extracts .zip, .tar.gz, .tgz, or .gz archives with traversal & size limits.
+func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) {
+	src, err := SafeJoin(baseDir, archiveRel)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	dstDir, err := SafeJoin(baseDir, destDirRel)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
+
+	const maxFiles = 50000
+	const maxTotalBytes int64 = 2 << 30 // 2 GiB
+
+	lower := strings.ToLower(src)
+	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		f, err := os.Open(src)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer f.Close()
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer gz.Close()
+		tr := tar.NewReader(gz)
+		filesCount := 0
+		var total int64
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return filesCount, total, err
+			}
+			filesCount++
+			if filesCount > maxFiles {
+				return filesCount, total, errors.New("archive exceeds 50000 files limit")
+			}
+			target, err := SafeJoin(dstDir, hdr.Name)
+			if err != nil {
+				return filesCount, total, fmt.Errorf("tar-slip blocked: %s", hdr.Name)
+			}
+			switch hdr.Typeflag {
+			case tar.TypeDir:
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					return filesCount, total, err
+				}
+			case tar.TypeReg:
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					return filesCount, total, err
+				}
+				outF, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+				if err != nil {
+					return filesCount, total, err
+				}
+				n, err := io.Copy(outF, io.LimitReader(tr, maxTotalBytes-total+1))
+				_ = outF.Close()
+				if err != nil {
+					return filesCount, total, err
+				}
+				total += n
+				if total > maxTotalBytes {
+					return filesCount, total, errors.New("archive exceeds 2 GB extraction limit")
+				}
+			}
+		}
+		return filesCount, total, nil
+	}
+
+	if strings.HasSuffix(lower, ".gz") {
+		f, err := os.Open(src)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer f.Close()
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer gz.Close()
+		outName := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+		if outName == "" {
+			outName = "extracted_file"
+		}
+		target, err := SafeJoin(dstDir, outName)
+		if err != nil {
+			return 0, 0, err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return 0, 0, err
+		}
+		outF, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := io.Copy(outF, io.LimitReader(gz, maxTotalBytes+1))
+		_ = outF.Close()
+		if err != nil {
+			return 0, 0, err
+		}
+		if n > maxTotalBytes {
+			return 1, n, errors.New("gzip exceeds 2 GB extraction limit")
+		}
+		return 1, n, nil
+	}
+
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	defer r.Close()
 
-	const maxFiles = 2000
-	const maxTotalBytes int64 = 256 << 20 // 256 MB
 	if len(r.File) > maxFiles {
-		return errors.New("zip archive has too many files")
+		return 0, 0, errors.New("zip archive exceeds 50000 files limit")
 	}
 
 	var total int64
+	count := 0
 	for _, f := range r.File {
 		target, err := SafeJoin(dstDir, f.Name)
 		if err != nil {
-			return fmt.Errorf("zip-slip blocked: %s", f.Name)
+			return count, total, fmt.Errorf("zip-slip blocked: %s", f.Name)
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+				return count, total, err
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+			return count, total, err
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return err
+			return count, total, err
 		}
 		outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 		if err != nil {
 			_ = rc.Close()
-			return err
+			return count, total, err
 		}
 		n, err := io.Copy(outFile, io.LimitReader(rc, maxTotalBytes-total+1))
 		_ = outFile.Close()
 		_ = rc.Close()
 		if err != nil {
-			return err
+			return count, total, err
 		}
+		count++
 		total += n
 		if total > maxTotalBytes {
-			return errors.New("zip archive exceeds 256 MB extraction limit")
+			return count, total, errors.New("zip archive exceeds 2 GB extraction limit")
 		}
 	}
-	return nil
+	return count, total, nil
 }

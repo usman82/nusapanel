@@ -160,6 +160,7 @@ export default function App() {
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [uploadQueue, setUploadQueue] = useState([])
   const [uploadNotice, setUploadNotice] = useState('')
+  const [extractModal, setExtractModal] = useState(null)
   const [ftpUser, setFtpUser] = useState('')
   const [ftpSubDir, setFtpSubDir] = useState('')
   const [ftpPass, setFtpPass] = useState('')
@@ -1578,15 +1579,40 @@ export default function App() {
         loadFiles(filePath)
       })
     } else if (op === 'extract') {
+      setExtractModal({ name: targetName, status: 'extracting', message: `Sedang mengekstrak ${targetName}...` })
       await withBusy('file.unzip', async () => {
-        const res = await apiFetch('/api/v1/files/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ zip_rel: srcRel, dest_rel: filePath }),
-        })
-        const d = await res.json()
-        setFileMsg(res.ok ? `Diekstrak ke folder ini` : d.error)
-        loadFiles(filePath)
+        try {
+          const res = await apiFetch('/api/v1/files/extract', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ zip_rel: srcRel, dest_rel: filePath }),
+          })
+          let d = {}
+          try { d = await res.json() } catch {}
+          if (!res.ok) {
+            const msg = d.error || `Extract gagal (HTTP ${res.status})`
+            setExtractModal({ name: targetName, status: 'error', message: msg })
+            setFileMsg(msg)
+            pushToast('error', msg)
+            return
+          }
+          const cnt = d.files_extracted ?? 0
+          const mb = ((d.bytes_extracted || 0) / 1024 / 1024).toFixed(2)
+          const okMsg = cnt > 0
+            ? `Berhasil mengekstrak ${cnt} file (${mb} MB) ke folder ini!`
+            : 'Arsip berhasil diekstrak ke folder ini!'
+          setExtractModal({ name: targetName, status: 'done', message: okMsg })
+          setFileMsg(okMsg)
+          pushToast('success', okMsg)
+          loadFiles(filePath)
+          setTimeout(() => {
+            setExtractModal((cur) => (cur?.status === 'done' ? null : cur))
+          }, 1800)
+        } catch (err) {
+          const msg = 'Koneksi terputus saat extract: ' + (err?.message || 'timeout')
+          setExtractModal({ name: targetName, status: 'error', message: msg })
+          setFileMsg(msg)
+        }
       })
     } else if (op === 'edit') {
       const entry = filesList.find((x) => x.name === targetName)
@@ -2221,7 +2247,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.34</span>
+            <span>NusaPanel v1.0.35</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -4155,6 +4181,52 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Extract Archive Progress Modal */}
+      {extractModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-md rounded-3xl p-6 space-y-4 animate-toast">
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+              <div className="flex items-center gap-2">
+                <Archive className="w-4 h-4 text-emerald-600" />
+                <h3 className="text-sm font-bold text-slate-800">Extract Arsip (.zip / .tar.gz)</h3>
+              </div>
+              {extractModal.status !== 'extracting' && (
+                <button onClick={() => setExtractModal(null)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+              )}
+            </div>
+            <div className="text-xs font-mono text-slate-700 bg-white/80 border border-slate-200 rounded-xl px-3 py-2 truncate">
+              {extractModal.name}
+            </div>
+            <div className="space-y-2">
+              <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    extractModal.status === 'error'
+                      ? 'bg-rose-500 w-full'
+                      : extractModal.status === 'done'
+                        ? 'bg-emerald-500 w-full'
+                        : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 animate-pulse w-3/4'
+                  }`}
+                />
+              </div>
+              <div className={`flex items-center gap-2 text-xs font-medium ${
+                extractModal.status === 'error' ? 'text-rose-700' : extractModal.status === 'done' ? 'text-emerald-700' : 'text-sky-700'
+              }`}>
+                {extractModal.status === 'extracting' && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                <span>{extractModal.message}</span>
+              </div>
+            </div>
+            {extractModal.status !== 'extracting' && (
+              <div className="flex justify-end">
+                <button onClick={() => setExtractModal(null)} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2">
+                  Tutup
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Drag & Drop Multi-File Upload Modal */}
       {showUploadModal && (

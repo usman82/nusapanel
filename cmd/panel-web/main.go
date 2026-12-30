@@ -1789,11 +1789,16 @@ func main() {
 			return
 		}
 		u := auth.UserFromContext(r.Context())
-		if err := agentClient.Call("file.extract", map[string]any{"user": u.Username, "zip_rel": req.ZipRel, "dest_rel": req.DestRel}, nil); err != nil {
-			writeErr(w, http.StatusBadGateway, "extract failed", err)
+		var res map[string]any
+		if err := agentClient.CallWithTimeout("file.extract", map[string]any{"user": u.Username, "zip_rel": req.ZipRel, "dest_rel": req.DestRel}, &res, 5*time.Minute); err != nil {
+			writeErr(w, http.StatusBadGateway, "extract gagal: "+err.Error(), err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		if res == nil {
+			res = map[string]any{}
+		}
+		res["ok"] = true
+		writeJSON(w, http.StatusOK, res)
 	}))
 
 	mux.HandleFunc("POST /api/v1/ftp/users", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {

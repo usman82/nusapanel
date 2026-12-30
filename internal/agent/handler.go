@@ -1150,10 +1150,19 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		if err := ipc.ValidateUsername(p.User); err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}
-		if err := filedrv.ExtractZip(filepath.Join("/home", p.User, "web"), p.ZipRel, p.DestRel); err != nil {
+		webRoot := filepath.Join("/home", p.User, "web")
+		count, bytesOut, err := filedrv.ExtractArchive(webRoot, p.ZipRel, p.DestRel)
+		if err != nil {
 			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
 		}
-		return ipc.Response{ID: req.ID, OK: true}
+		if dst, derr := filedrv.SafeJoin(webRoot, p.DestRel); derr == nil {
+			fixDocRootPerms(r.osInfo.ID, dst)
+		}
+		resBytes, _ := json.Marshal(map[string]any{
+			"files_extracted": count,
+			"bytes_extracted": bytesOut,
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: resBytes}
 
 	case "backup.create":
 		var p struct {
