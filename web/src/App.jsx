@@ -158,6 +158,8 @@ export default function App() {
   const [selectedFiles, setSelectedFiles] = useState([])
   const [editingFile, setEditingFile] = useState(null)
   const [showUploadModal, setShowUploadModal] = useState(false)
+  const [dbPassModal, setDbPassModal] = useState(null)
+  const [dbNewPassInput, setDbNewPassInput] = useState('')
   const [uploadQueue, setUploadQueue] = useState([])
   const [uploadNotice, setUploadNotice] = useState('')
   const [extractModal, setExtractModal] = useState(null)
@@ -1620,6 +1622,23 @@ export default function App() {
     }
   }
 
+  async function handleResetDbPassword(e) {
+    e.preventDefault()
+    if (!dbPassModal || !dbNewPassInput) return
+    await withBusy('db.pass', async () => {
+      const res = await apiFetch('/api/v1/databases/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ db_name: dbPassModal.db_name, new_pass: dbNewPassInput }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal mengganti password DB')
+      pushToast('success', `Password DB user ${dbPassModal.db_user} berhasil diperbarui!`)
+      setDbPassModal(null)
+      setDbNewPassInput('')
+    })
+  }
+
   function handleQueueFiles(fileListObj) {
     setUploadNotice('')
     const arr = Array.from(fileListObj || []).map((f) => ({ file: f, status: 'pending', progress: 0, error: '' }))
@@ -2247,7 +2266,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.35</span>
+            <span>NusaPanel v1.0.36</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3140,6 +3159,9 @@ export default function App() {
                     ) : (
                       <button onClick={() => handleToggleDbRemote(d, true)} className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">Buka Remote</button>
                     ))}
+                    {d.engine !== 'sqlite' && (
+                      <button onClick={() => { setDbPassModal(d); setDbNewPassInput(genStrongDbPass()) }} className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 font-medium">Ganti Pass</button>
+                    )}
                     <button onClick={() => handleDeleteDB(d)} disabled={!!busyKey} className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold">Hapus</button>
                   </div>
                 </div>
@@ -4181,6 +4203,34 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Modal Ganti Password Database */}
+      {dbPassModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+          <form onSubmit={handleResetDbPassword} className="glass-panel w-full max-w-sm rounded-3xl p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Ganti Password Database</h2>
+                <p className="text-xs text-slate-500 mt-0.5">User: <span className="font-mono font-semibold">{dbPassModal.db_user}</span> (DB: {dbPassModal.db_name})</p>
+              </div>
+              <button type="button" onClick={() => setDbPassModal(null)} className="text-xs px-3 py-1 rounded-xl border border-slate-200 bg-white text-slate-600">Tutup</button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input type="text" value={dbNewPassInput} onChange={(e) => setDbNewPassInput(e.target.value)} required minLength={6} placeholder="Password baru..." className="glass-input flex-1 rounded-xl px-3 py-2 text-xs font-mono text-slate-800" />
+              <button type="button" onClick={() => setDbNewPassInput(genStrongDbPass())} className="p-2 rounded-xl border border-slate-200 bg-white text-emerald-600 hover:bg-emerald-50" title="Generate password">
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(dbNewPassInput); pushToast('success', 'Password disalin') }} className="p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" title="Copy">
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDbPassModal(null)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Batal</button>
+              <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">Simpan Password DB</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Extract Archive Progress Modal */}
       {extractModal && (

@@ -1342,6 +1342,38 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("POST /api/v1/databases/password", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DBName  string `json:"db_name"`
+			NewPass string `json:"new_pass"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || len(req.NewPass) < 6 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "password baru minimal 6 karakter"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		rec, err := store.GetDatabaseForUser(req.DBName, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "database tidak ditemukan"})
+			return
+		}
+		if rec.Engine == "sqlite" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SQLite tidak menggunakan password"})
+			return
+		}
+		if err := agentClient.Call("db.reset_password", map[string]any{
+			"engine":   rec.Engine,
+			"db_name":  rec.DBName,
+			"db_user":  rec.DBUser,
+			"new_pass": req.NewPass,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengganti password database", err)
+			return
+		}
+		store.LogAudit(&u.ID, "db.reset_password", rec.DBName, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("POST /api/v1/databases/remote", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Engine      string `json:"engine"`

@@ -133,3 +133,30 @@ func DropDatabase(dbName string) error {
 	}
 	return nil
 }
+
+// ResetPasswordMariaDB sets or resets a MariaDB user password and ensures privileges on dbName.
+func ResetPasswordMariaDB(dbName, dbUser, newPass string) error {
+	if err := ValidateIdentifier(dbName); err != nil {
+		return err
+	}
+	if err := ValidateIdentifier(dbUser); err != nil {
+		return err
+	}
+	if err := validateDBPassword(newPass); err != nil {
+		return err
+	}
+	sqlStmt := fmt.Sprintf(
+		"CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';\n"+
+			"ALTER USER '%s'@'localhost' IDENTIFIED BY '%s';\n"+
+			"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';\n"+
+			"FLUSH PRIVILEGES;\n",
+		dbUser, newPass, dbUser, newPass, dbName, dbUser,
+	)
+	cmd := exec.Command(findClient())
+	cmd.Stdin = strings.NewReader(sqlStmt)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mariadb reset password: %s: %w", string(out), err)
+	}
+	return nil
+}

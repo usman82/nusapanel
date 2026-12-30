@@ -779,6 +779,27 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "db.reset_password":
+		var p struct {
+			Engine  string `json:"engine"`
+			DBName  string `json:"db_name"`
+			DBUser  string `json:"db_user"`
+			NewPass string `json:"new_pass"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if p.Engine == "postgresql" {
+			if err := r.pg.Create(dbdrv.DBSpec{Engine: dbdrv.EnginePostgreSQL, DBName: p.DBName, DBUser: p.DBUser, DBPass: p.NewPass}); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			return ipc.Response{ID: req.ID, OK: true}
+		}
+		if err := dbdrv.ResetPasswordMariaDB(p.DBName, p.DBUser, p.NewPass); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	case "db.remote":
 		var p struct {
 			Engine      string `json:"engine"`
