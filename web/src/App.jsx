@@ -159,6 +159,7 @@ export default function App() {
   const [editingFile, setEditingFile] = useState(null)
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [uploadQueue, setUploadQueue] = useState([])
+  const [uploadNotice, setUploadNotice] = useState('')
   const [ftpUser, setFtpUser] = useState('')
   const [ftpSubDir, setFtpSubDir] = useState('')
   const [ftpPass, setFtpPass] = useState('')
@@ -1594,22 +1595,72 @@ export default function App() {
   }
 
   function handleQueueFiles(fileListObj) {
-    const arr = Array.from(fileListObj || []).map((f) => ({ file: f, status: 'pending' }))
+    setUploadNotice('')
+    const arr = Array.from(fileListObj || []).map((f) => ({ file: f, status: 'pending', progress: 0, error: '' }))
     setUploadQueue((prev) => [...prev, ...arr])
   }
 
+  function uploadWithProgress(formData, onProgress) {
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/api/v1/files/upload', true)
+      xhr.withCredentials = true
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100))
+          onProgress(pct)
+        }
+      }
+      xhr.onload = () => {
+        let data = {}
+        try { data = JSON.parse(xhr.responseText || '{}') } catch {}
+        if (xhr.status === 401) setUser(null)
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, error: data.error || '' })
+      }
+      xhr.onerror = () => resolve({ ok: false, status: 0, error: 'Koneksi terputus saat upload' })
+      xhr.send(formData)
+    })
+  }
+
   async function handleUploadAllQueue() {
+    if (uploadQueue.length === 0) return
+    setUploadNotice('')
     await withBusy('file.upload', async () => {
+      let allOk = true
       for (let i = 0; i < uploadQueue.length; i++) {
         if (uploadQueue[i].status === 'done') continue
-        setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: 'uploading' } : it)))
+        setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: 'uploading', progress: 0, error: '' } : it)))
         const fd = new FormData()
         fd.append('file', uploadQueue[i].file)
         fd.append('dir', filePath)
-        const res = await apiFetch('/api/v1/files/upload', { method: 'POST', body: fd })
-        setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, status: res.ok ? 'done' : 'error' } : it)))
+        const res = await uploadWithProgress(fd, (pct) => {
+          setUploadQueue((prev) => prev.map((it, idx) => (idx === i ? { ...it, progress: pct } : it)))
+        })
+        if (!res.ok) allOk = false
+        setUploadQueue((prev) => prev.map((it, idx) => (
+          idx === i
+            ? {
+                ...it,
+                status: res.ok ? 'done' : 'error',
+                progress: res.ok ? 100 : it.progress,
+                error: res.ok ? '' : (res.error || `Gagal (HTTP ${res.status})`),
+              }
+            : it
+        )))
       }
       loadFiles(filePath)
+      if (allOk) {
+        setUploadNotice('✅ Upload selesai 100%! Menutup jendela secara otomatis...')
+        pushToast('success', 'Semua file berhasil diupload (100%)!')
+        setTimeout(() => {
+          setShowUploadModal(false)
+          setUploadQueue([])
+          setUploadNotice('')
+        }, 1600)
+      } else {
+        setUploadNotice('❌ Sebagian upload gagal. Periksa pesan error pada daftar file di atas.')
+        pushToast('error', 'Ada file yang gagal diupload')
+      }
     })
   }
 
@@ -2170,7 +2221,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.33</span>
+            <span>NusaPanel v1.0.34</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -4123,18 +4174,49 @@ export default function App() {
               <input type="file" multiple onChange={(e) => handleQueueFiles(e.target.files)} className="hidden" />
             </label>
             {uploadQueue.length > 0 && (
-              <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+              <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
                 {uploadQueue.map((q, i) => (
-                  <div key={i} className="flex justify-between rounded-xl bg-white/80 border border-slate-200 px-3 py-2">
-                    <span className="truncate font-medium">{q.file.name} ({Math.round(q.file.size / 1024)} KB)</span>
-                    <span className="font-semibold text-emerald-700">{q.status}</span>
+                  <div key={i} className="rounded-xl bg-white/85 border border-slate-200 px-3.5 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-slate-800">{q.file.name} ({Math.round(q.file.size / 1024)} KB)</span>
+                      <span className={`font-semibold shrink-0 ${
+                        q.status === 'done' ? 'text-emerald-700'
+                          : q.status === 'error' ? 'text-rose-600'
+                            : q.status === 'uploading' ? 'text-sky-700'
+                              : 'text-slate-500'
+                      }`}>
+                        {q.status === 'done' ? '✓ Selesai 100%'
+                          : q.status === 'error' ? '✕ Gagal'
+                            : q.status === 'uploading' ? `Mengupload ${q.progress || 0}%`
+                              : 'Menunggu'}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-150 ${
+                          q.status === 'error' ? 'bg-rose-500'
+                            : q.status === 'done' ? 'bg-emerald-500'
+                              : 'bg-gradient-to-r from-emerald-500 to-sky-500 animate-pulse'
+                        }`}
+                        style={{ width: `${q.status === 'done' ? 100 : (q.progress || 0)}%` }}
+                      />
+                    </div>
+                    {q.error && <div className="text-[11px] text-rose-600">{q.error}</div>}
                   </div>
                 ))}
               </div>
             )}
+            {uploadNotice && (
+              <div className={`text-xs px-3.5 py-2.5 rounded-xl border font-medium ${uploadNotice.startsWith('❌') ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                {uploadNotice}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
-              <button onClick={() => setUploadQueue([])} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Remove all</button>
-              <button onClick={handleUploadAllQueue} className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2">Upload all</button>
+              <button onClick={() => { setUploadQueue([]); setUploadNotice('') }} disabled={busyKey === 'file.upload'} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 disabled:opacity-50">Remove all</button>
+              <button onClick={handleUploadAllQueue} disabled={busyKey === 'file.upload' || uploadQueue.length === 0} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
+                {busyKey === 'file.upload' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {busyKey === 'file.upload' ? 'Mengupload...' : 'Upload all'}
+              </button>
             </div>
           </div>
         </div>
