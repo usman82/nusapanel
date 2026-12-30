@@ -2015,25 +2015,50 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "API Key AI belum diatur (isi API Key OpenRouter Free/Berbayar atau Cloudflare AI terlebih dahulu)"})
 			return
 		}
-		logs, _ := store.ListSecurityLogs(80)
+		logs, _ := store.ListSecurityLogs(100)
 		bans, _ := store.ListIPBans()
 		var sb strings.Builder
-		sb.WriteString("Ringkasan Keamanan NusaPanel:\n")
-		sb.WriteString(fmt.Sprintf("IP Terblokir aktif: %d\n", len(bans)))
-		for i, b := range bans {
-			if i >= 15 {
-				break
+		sb.WriteString("Ringkasan Keamanan NusaPanel (hanya aktivitas mencurigakan di luar IP Whitelist):\n")
+		banCount := 0
+		for _, b := range bans {
+			if store.IsIPWhitelisted(b.IP) {
+				continue
 			}
-			c := geoSvc.LookupCountry(b.IP, "")
-			sb.WriteString(fmt.Sprintf("- BAN %s [%s] (%s)\n", b.IP, c, b.Reason))
+			banCount++
+			if banCount <= 15 {
+				c := geoSvc.LookupCountry(b.IP, "")
+				sb.WriteString(fmt.Sprintf("- BAN %s [%s] (%s)\n", b.IP, c, b.Reason))
+			}
 		}
-		sb.WriteString("Log keamanan terbaru:\n")
-		for i, l := range logs {
-			if i >= 60 {
-				break
+		attackCount := 0
+		for _, l := range logs {
+			if l.IPAddress == "" || store.IsIPWhitelisted(l.IPAddress) {
+				continue
 			}
-			c := geoSvc.LookupCountry(l.IPAddress, "")
-			sb.WriteString(fmt.Sprintf("- %s | %s [%s] | %s | %s\n", l.CreatedAt.Format("2006-01-02 15:04"), l.IPAddress, c, l.Action, l.Target))
+			isSuspicious := strings.Contains(l.Action, "failed") || strings.Contains(l.Action, "ban") || strings.Contains(l.Action, "geo_blocked")
+			if !isSuspicious {
+				continue
+			}
+			attackCount++
+			if attackCount <= 60 {
+				c := geoSvc.LookupCountry(l.IPAddress, "")
+				sb.WriteString(fmt.Sprintf("- %s | %s [%s] | %s | %s\n", l.CreatedAt.Format("2006-01-02 15:04"), l.IPAddress, c, l.Action, l.Target))
+			}
+		}
+
+		if banCount == 0 && attackCount == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"provider": aiCfg.Provider,
+				"model":    aiCfg.Model,
+				"analysis": "Tidak ditemukan aktivitas serangan mencurigakan di luar IP Whitelist.",
+				"structured": &aiAnalysisStructured{
+					Summary:         "Server aman: tidak ditemukan percobaan login gagal, pemblokiran GeoIP, atau serangan di luar IP Whitelist.",
+					Rows:            []aiAnalysisRow{},
+					Recommendations: []string{"Pertahankan IP Whitelist/CIDR untuk IP admin & Cloudflare.", "Pastikan SSL Full (Strict) dan Auto-Ban tetap aktif."},
+				},
+			})
+			return
 		}
 
 		analysis, err := runAISecurityAnalysis(r.Context(), aiCfg, sb.String())
@@ -2615,10 +2640,44 @@ func isPrivileged(u *db.User) bool {
 	return u.Role == "superadmin"
 }
 
+var cfCIDRs = func() []*net.IPNet {
+	raw := []string{
+		"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+		"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+		"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+		"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+	}
+	nets := make([]*net.IPNet, 0, len(raw))
+	for _, s := range raw {
+		if _, n, err := net.ParseCIDR(s); err == nil {
+			nets = append(nets, n)
+		}
+	}
+	return nets
+}()
+
+func isCloudflareEdgeIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, n := range cfCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if isCloudflareEdgeIP(host) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(cfIP) != nil {
+			return cfIP
+		}
 	}
 	return host
 }

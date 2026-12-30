@@ -5,8 +5,10 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -830,9 +832,32 @@ type SecurityLog struct {
 }
 
 func (s *Store) IsIPWhitelisted(ip string) bool {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return false
+	}
 	var id int64
-	err := s.db.QueryRow(`SELECT id FROM ip_whitelist WHERE ip = ?`, ip).Scan(&id)
-	return err == nil && id > 0
+	if err := s.db.QueryRow(`SELECT id FROM ip_whitelist WHERE ip = ?`, ip).Scan(&id); err == nil && id > 0 {
+		return true
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	rows, err := s.db.Query(`SELECT ip FROM ip_whitelist WHERE ip LIKE '%/%'`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cidr string
+		if err := rows.Scan(&cidr); err == nil {
+			if _, ipNet, perr := net.ParseCIDR(strings.TrimSpace(cidr)); perr == nil && ipNet.Contains(parsed) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) IsIPBanned(ip string) (*IPBan, bool) {

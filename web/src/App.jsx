@@ -2129,7 +2129,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.31</span>
+            <span>NusaPanel v1.0.32</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -3578,8 +3578,8 @@ export default function App() {
                 <div className="rounded-xl border border-emerald-200/70 bg-white/85 p-4 space-y-3">
                   <h3 className="text-xs font-bold text-emerald-800">IP Whitelist / Kebal Auto-Ban ({ipWhitelist.length})</h3>
                   <form onSubmit={(e) => { e.preventDefault(); handleAddWhitelist() }} className="flex flex-wrap gap-2">
-                    <input type="text" placeholder="IP Admin / Kantor" value={wlIP} onChange={(e) => setWlIP(e.target.value)} required className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
-                    <input type="text" placeholder="Catatan (mis. IP Rumah)" value={wlNote} onChange={(e) => setWlNote(e.target.value)} className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <input type="text" placeholder="IP / Segmen CIDR (mis. 103.88.201.0/24)" value={wlIP} onChange={(e) => setWlIP(e.target.value)} required className="glass-input flex-1 min-w-[140px] rounded-xl px-2.5 py-1.5 text-xs" />
+                    <input type="text" placeholder="Catatan (mis. ISP / Kantor)" value={wlNote} onChange={(e) => setWlNote(e.target.value)} className="glass-input flex-1 min-w-[120px] rounded-xl px-2.5 py-1.5 text-xs" />
                     <button type="submit" className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] px-3 py-1.5">Tambah Whitelist</button>
                   </form>
                   <div className="divide-y divide-slate-100 max-h-52 overflow-y-auto text-xs">
