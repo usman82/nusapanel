@@ -430,7 +430,7 @@ export default function App() {
   async function loadServices() {
     const res = await apiFetch('/api/v1/services')
     if (res.ok) setServicesList((await res.json()).services || [])
-    if (isAdmin) loadServerTimezone()
+    if (user?.role === 'superadmin') loadServerTimezone()
   }
 
   const POPULAR_TIMEZONES = [
@@ -3090,7 +3090,7 @@ export default function App() {
         {/* SERVICES & PHP */}
         {active === 'services' && (
           <div className="space-y-6">
-            {isAdmin && (
+            {user?.role === 'superadmin' && (
               <form onSubmit={handleSaveTimezone} className="glass-panel rounded-2xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
