@@ -128,8 +128,11 @@ curl -sSL https://raw.githubusercontent.com/usman82/nusapanel/main/scripts/insta
 
 ---
 
-## Fitur Baru yang Sudah Rilis (Terbaru: `v1.0.25`)
+## Fitur Baru yang Sudah Rilis (Terbaru: `v1.0.33`)
 
+- **`v1.0.33` — Resource Quota & Limit per Website (`0 = Unlimited`) + Role Enforcement:** Pengaturan batas **Storage (MB)**, **Bandwidth (GB)**, **RAM PHP (MB)**, dan **CPU Limit (%)** per website (nilai `0` = *Unlimited / Tidak Dibatasi*), grafik pemakaian aktual di tab *Resource Limits*, proteksi upload penuh, serta pengetatan role `reseller` vs `user` (hanya `superadmin` & `reseller` yang dapat membuat website baru).
+- **`v1.0.30` – `v1.0.32` — Whitelist Segmen CIDR, Cloudflare Real-IP & Unblock FirewallD:** Dukungan segmen CIDR (mis. `103.88.201.0/24`) di IP Whitelist, filter otomatis IP whitelist & aktivitas normal admin dari Analisa AI, deteksi IP asli pengunjung di belakang Cloudflare (`CF-Connecting-IP`), perbaikan parsing JSON/Object Cloudflare Workers AI, serta tombol **Unblock IP** langsung di FirewallD.
+- **`v1.0.26` – `v1.0.29` — Tabel Analisa Serangan & Blokir 1-Klik:** Ringkasan pola serangan per IP & hasil Analisa AI tampil dalam bentuk tabel terstruktur (`IP`, `Negara`, `Jumlah`, `Metode`, `Risiko`, `Rekomendasi`) lengkap dengan tombol **Blokir 2 Jam / Permanen 1-klik**.
 - **`v1.0.25` — GeoIP Country Filter & AI Security Advisor:** Filter akses panel berdasarkan negara (**DB-IP Country Lite** offline + `CF-IPCountry`), label negara & statistik *Top Negara Penyerang* di log keamanan, serta **AI Security Advisor** (*on-demand* via OpenRouter Free/Berbayar atau Cloudflare Workers AI).
 - **`v1.0.24` — Intrusion Log, Auto-Ban & Whitelist Manager:** Catatan aktivitas login mencurigakan, **Auto-Ban 3x salah login selama 2 jam**, goroutine **Auto-Unban** otomatis tiap 1 menit, serta tombol **Lepas Blokir** & **Whitelist IP** admin.
 - **`v1.0.22` – `v1.0.23` — Domain Access Control & Polishing UI Modern:** Delegasi hak akses user per domain (`website_members`), pemilihan pemilik akun saat membuat website, ubah password mandiri, *Glassmorphism* dialog modal & toast notifications, serta *Setup Wizard* otomatis tidak mencentang ulang paket yang sudah terpasang.
