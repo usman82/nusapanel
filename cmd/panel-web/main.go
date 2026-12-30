@@ -1253,11 +1253,16 @@ func main() {
 			return
 		}
 		u := auth.UserFromContext(r.Context())
-		if _, err := store.GetWebsiteByIDForUser(req.WebsiteID, u.ID, isPrivileged(u)); err != nil {
+		site, err := store.GetWebsiteByIDForUser(req.WebsiteID, u.ID, isPrivileged(u))
+		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "website not owned by user"})
 			return
 		}
-		baseWeb := filepath.Join("/home", u.Username, "web")
+		ownerUser := u.Username
+		if parts := strings.Split(filepath.ToSlash(filepath.Clean(site.DocRoot)), "/"); len(parts) >= 4 && parts[1] == "home" && parts[3] == "web" && parts[2] != "" {
+			ownerUser = parts[2]
+		}
+		baseWeb := filepath.Join("/home", ownerUser, "web")
 		relWork := strings.TrimPrefix(filepath.Clean(req.WorkDir), baseWeb)
 		safeWorkDir, err := filedrv.SafeJoin(baseWeb, relWork)
 		if err != nil {
@@ -1268,7 +1273,7 @@ func main() {
 		err = agentClient.Call("app.create", map[string]any{
 			"name":       req.Name,
 			"runtime":    req.Runtime,
-			"user":       u.Username,
+			"user":       ownerUser,
 			"work_dir":   safeWorkDir,
 			"exec_start": req.StartCmd,
 			"port":       req.Port,

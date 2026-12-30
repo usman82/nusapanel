@@ -134,12 +134,14 @@ export default function App() {
   const [phpMsg, setPhpMsg] = useState('')
 
   // Apps
+  const [appWebsiteId, setAppWebsiteId] = useState('')
   const [appName, setAppName] = useState('')
   const [appRuntime, setAppRuntime] = useState('nodejs')
-  const [appWorkDir, setAppWorkDir] = useState('/home/admin/web/wa.niagapulse.com/app')
-  const [appStartCmd, setAppStartCmd] = useState('/usr/bin/node index.js')
-  const [appPort, setAppPort] = useState('3000')
+  const [appWorkDir, setAppWorkDir] = useState('')
+  const [appStartCmd, setAppStartCmd] = useState('/usr/bin/node server.js')
+  const [appPort, setAppPort] = useState('3001')
   const [appMsg, setAppMsg] = useState('')
+  const [appErr, setAppErr] = useState(false)
 
   // Databases
   const [dbEngine, setDbEngine] = useState('mariadb')
@@ -1356,13 +1358,19 @@ export default function App() {
   // Apps
   async function handleCreateApp(e) {
     e.preventDefault()
+    const targetSiteId = Number(appWebsiteId || websites[0]?.id || 0)
+    if (!targetSiteId) {
+      setAppErr(true)
+      return setAppMsg('Pilih website/domain terlebih dahulu.')
+    }
     await withBusy('app.create', async () => {
       setAppMsg('')
+      setAppErr(false)
       const res = await apiFetch('/api/v1/apps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          website_id: 1,
+          website_id: targetSiteId,
           name: appName,
           runtime: appRuntime,
           work_dir: appWorkDir,
@@ -1371,8 +1379,12 @@ export default function App() {
         }),
       })
       const data = await res.json()
-      if (!res.ok) return setAppMsg(data.error || 'Gagal membuat app')
+      if (!res.ok) {
+        setAppErr(true)
+        return setAppMsg(data.error || 'Gagal membuat app')
+      }
       setAppName('')
+      setAppErr(false)
       setAppMsg(`App ${data.app.name} (${data.app.systemd_unit}) berhasil dibuat`)
       loadApps()
       loadInsights()
@@ -1387,6 +1399,7 @@ export default function App() {
         body: JSON.stringify({ name, action }),
       })
       const data = await res.json()
+      setAppErr(!res.ok)
       setAppMsg(res.ok ? `App ${name}: ${action} berhasil` : data.error || 'Gagal kontrol app')
     })
   }
@@ -3162,17 +3175,27 @@ export default function App() {
           <div className="space-y-6">
             <form onSubmit={handleCreateApp} className="glass-panel rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-bold text-slate-800">Deploy App Daemon (Node.js / Go / Rust via systemd)</h2>
-              {appMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{appMsg}</div>}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {appMsg && <div className={`text-xs px-3 py-2 rounded-xl border ${appErr ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>{appMsg}</div>}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <select value={appWebsiteId || (websites[0]?.id ? String(websites[0].id) : '')} onChange={(e) => {
+                  const sid = e.target.value
+                  setAppWebsiteId(sid)
+                  const site = websites.find((w) => String(w.id) === sid)
+                  if (site && !appWorkDir) setAppWorkDir(site.doc_root || '')
+                }} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
+                  {websites.length === 0 ? <option value="">Belum ada website</option> : websites.map((w) => (
+                    <option key={w.id} value={w.id}>{w.domain}</option>
+                  ))}
+                </select>
                 <input type="text" placeholder="Nama App (mis. niagapulse-wa)" value={appName} onChange={(e) => setAppName(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
                 <select value={appRuntime} onChange={(e) => setAppRuntime(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800">
                   <option value="nodejs">Node.js (WA Gateway / API)</option>
                   <option value="go">Go Binary</option>
                   <option value="rust">Rust Binary</option>
                 </select>
-                <input type="number" placeholder="Port (3000)" value={appPort} onChange={(e) => setAppPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
-                <input type="text" placeholder="Working Directory" value={appWorkDir} onChange={(e) => setAppWorkDir(e.target.value)} required className="glass-input md:col-span-2 rounded-xl px-3 py-2 text-xs text-slate-800" />
-                <input type="text" placeholder="Start Command" value={appStartCmd} onChange={(e) => setAppStartCmd(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="number" placeholder="Port (3001)" value={appPort} onChange={(e) => setAppPort(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder={websites[0]?.doc_root ? `${websites[0].doc_root}/wa-gateway` : '/home/admin/web/domain/public_html/app'} value={appWorkDir} onChange={(e) => setAppWorkDir(e.target.value)} required className="glass-input md:col-span-2 rounded-xl px-3 py-2 text-xs text-slate-800" />
+                <input type="text" placeholder="Start Command (mis. /usr/bin/node server.js)" value={appStartCmd} onChange={(e) => setAppStartCmd(e.target.value)} required className="glass-input md:col-span-2 rounded-xl px-3 py-2 text-xs text-slate-800" />
               </div>
               <button type="submit" className="rounded-xl bg-emerald-600 text-white font-semibold text-xs px-4 py-2">Buat Service App</button>
             </form>
