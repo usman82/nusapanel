@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   ArrowLeft,
+  Clock,
   Cloud,
   Copy,
   Cpu,
@@ -124,6 +125,11 @@ export default function App() {
 
   // Services & PHP
   const [svcMsg, setSvcMsg] = useState('')
+  const [serverTz, setServerTz] = useState('Asia/Jakarta')
+  const [serverTzCustom, setServerTzCustom] = useState('')
+  const [serverTimeNow, setServerTimeNow] = useState('')
+  const [serverActiveTz, setServerActiveTz] = useState('')
+  const [serverNtp, setServerNtp] = useState(true)
   const [switchConfirm, setSwitchConfirm] = useState(null) // { from, to }
   const [phpCfgVer, setPhpCfgVer] = useState('8.3')
   const [phpMem, setPhpMem] = useState('256M')
@@ -424,6 +430,57 @@ export default function App() {
   async function loadServices() {
     const res = await apiFetch('/api/v1/services')
     if (res.ok) setServicesList((await res.json()).services || [])
+    if (isAdmin) loadServerTimezone()
+  }
+
+  const POPULAR_TIMEZONES = [
+    { id: 'Asia/Jakarta', label: 'Asia/Jakarta — WIB (Jakarta, Sumatra, Jawa)' },
+    { id: 'Asia/Makassar', label: 'Asia/Makassar — WITA (Bali, Makassar, Kalimantan)' },
+    { id: 'Asia/Jayapura', label: 'Asia/Jayapura — WIT (Papua, Maluku)' },
+    { id: 'Asia/Singapore', label: 'Asia/Singapore — SGT (Singapura)' },
+    { id: 'Asia/Kuala_Lumpur', label: 'Asia/Kuala_Lumpur — MYT (Malaysia)' },
+    { id: 'Asia/Bangkok', label: 'Asia/Bangkok — ICT (Thailand)' },
+    { id: 'Asia/Tokyo', label: 'Asia/Tokyo — JST (Jepang)' },
+    { id: 'UTC', label: 'UTC — Universal Coordinated Time' },
+    { id: 'Europe/London', label: 'Europe/London — GMT/BST (Inggris)' },
+    { id: 'America/New_York', label: 'America/New_York — EST/EDT (AS Timur)' },
+  ]
+
+  async function loadServerTimezone() {
+    const res = await apiFetch('/api/v1/system/timezone')
+    if (res.ok) {
+      const data = await res.json()
+      const tz = data.timezone || 'UTC'
+      setServerActiveTz(tz)
+      setServerTimeNow(data.server_time || '')
+      setServerNtp(Boolean(data.ntp))
+      if (POPULAR_TIMEZONES.some((t) => t.id === tz)) {
+        setServerTz(tz)
+        setServerTzCustom('')
+      } else {
+        setServerTz('__custom__')
+        setServerTzCustom(tz)
+      }
+    }
+  }
+
+  async function handleSaveTimezone(e) {
+    e.preventDefault()
+    const targetTz = serverTz === '__custom__' ? serverTzCustom.trim() : serverTz
+    if (!targetTz) return pushToast('error', 'Masukkan nama zona waktu IANA (mis. Asia/Jakarta)')
+    await withBusy('sys.timezone', async () => {
+      const res = await apiFetch('/api/v1/system/timezone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timezone: targetTz, ntp: serverNtp }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal mengatur zona waktu server')
+      setServerActiveTz(data.timezone || targetTz)
+      setServerTimeNow(data.server_time || '')
+      setServerNtp(Boolean(data.ntp))
+      pushToast('success', `Zona waktu server diubah ke ${data.timezone || targetTz}`)
+    })
   }
   async function loadPhpConfig(ver = phpCfgVer) {
     const res = await apiFetch(`/api/v1/php/config?version=${encodeURIComponent(ver)}`)
@@ -3033,6 +3090,50 @@ export default function App() {
         {/* SERVICES & PHP */}
         {active === 'services' && (
           <div className="space-y-6">
+            {isAdmin && (
+              <form onSubmit={handleSaveTimezone} className="glass-panel rounded-2xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-800">Zona Waktu & Jam Server (Superadmin)</h2>
+                      <p className="text-[11px] text-slate-500">
+                        Aktif: <span className="font-mono font-semibold text-slate-700">{serverActiveTz || '—'}</span>
+                        {serverTimeNow && <> • Jam Server: <span className="font-mono font-semibold text-emerald-700">{serverTimeNow}</span></>}
+                      </p>
+                    </div>
+                  </div>
+                  <button type="button" onClick={loadServerTimezone} className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50">
+                    <RefreshCw className="w-3 h-3" /> Refresh Jam
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
+                  <select value={serverTz} onChange={(e) => setServerTz(e.target.value)} className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800 md:col-span-2">
+                    {POPULAR_TIMEZONES.map((t) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                    <option value="__custom__">Custom Zona Waktu IANA Lainnya...</option>
+                  </select>
+                  {serverTz === '__custom__' ? (
+                    <input type="text" placeholder="Contoh: Asia/Seoul" value={serverTzCustom} onChange={(e) => setServerTzCustom(e.target.value)} required className="glass-input rounded-xl px-3 py-2 text-xs text-slate-800 font-mono" />
+                  ) : (
+                    <label className="flex items-center gap-2 text-xs text-slate-700 px-2">
+                      <input type="checkbox" checked={serverNtp} onChange={(e) => setServerNtp(e.target.checked)} className="rounded border-slate-300 text-emerald-600" />
+                      Sinkronisasi NTP Otomatis
+                    </label>
+                  )}
+                </div>
+                {serverTz === '__custom__' && (
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input type="checkbox" checked={serverNtp} onChange={(e) => setServerNtp(e.target.checked)} className="rounded border-slate-300 text-emerald-600" />
+                    Sinkronisasi NTP Otomatis
+                  </label>
+                )}
+                <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
+                  {busyKey === 'sys.timezone' ? 'Menyimpan...' : 'Simpan Zona Waktu Server'}
+                </button>
+              </form>
+            )}
             <div className="glass-panel rounded-2xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold text-slate-800">Kontrol & Installer Layanan Sistem</h2>

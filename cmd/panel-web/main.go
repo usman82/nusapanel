@@ -339,6 +339,46 @@ func main() {
 		writeJSON(w, http.StatusOK, info)
 	}))
 
+	mux.HandleFunc("GET /api/v1/system/timezone", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var res map[string]any
+		if err := agentClient.Call("system.timezone_get", nil, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal membaca zona waktu server", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/v1/system/timezone", authMgr.RequirePerm("*", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Timezone string `json:"timezone"`
+			NTP      *bool  `json:"ntp"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		req.Timezone = strings.TrimSpace(req.Timezone)
+		if req.Timezone == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "timezone wajib diisi"})
+			return
+		}
+		var res map[string]any
+		if err := agentClient.Call("system.timezone_set", map[string]any{
+			"timezone": req.Timezone,
+			"ntp":      req.NTP,
+		}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengubah zona waktu server", err)
+			return
+		}
+		_ = os.Setenv("TZ", req.Timezone)
+		if loc, err := time.LoadLocation(req.Timezone); err == nil {
+			time.Local = loc
+		}
+		u := auth.UserFromContext(r.Context())
+		store.LogAudit(&u.ID, "system.timezone_set", req.Timezone, clientIP(r))
+		writeJSON(w, http.StatusOK, res)
+	}))
+
 	mux.HandleFunc("GET /api/v1/system/update-check", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 		if repo == "" {

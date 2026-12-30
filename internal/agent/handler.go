@@ -106,6 +106,58 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		b, _ := json.Marshal(res)
 		return ipc.Response{ID: req.ID, OK: true, Result: b}
 
+	case "system.timezone_get":
+		tz, ntpOn, nowStr := readSystemTimezone()
+		b, _ := json.Marshal(map[string]any{
+			"timezone":    tz,
+			"ntp":         ntpOn,
+			"server_time": nowStr,
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
+	case "system.timezone_set":
+		var p struct {
+			Timezone string `json:"timezone"`
+			NTP      *bool  `json:"ntp"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		tz := strings.TrimSpace(p.Timezone)
+		if !isValidTimezoneName(tz) {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid timezone format"}
+		}
+		zoneFile := filepath.Join("/usr/share/zoneinfo", filepath.FromSlash(tz))
+		if st, err := os.Stat(zoneFile); err != nil || st.IsDir() {
+			return ipc.Response{ID: req.ID, OK: false, Error: "timezone not found in /usr/share/zoneinfo"}
+		}
+		if out, err := exec.Command("timedatectl", "set-timezone", tz).CombinedOutput(); err != nil {
+			// Fallback for containers/WSL without systemd-timedated
+			_ = os.Remove("/etc/localtime")
+			if linkErr := os.Symlink(zoneFile, "/etc/localtime"); linkErr != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("failed to set timezone: %v (%s)", err, strings.TrimSpace(string(out))) }
+			}
+			_ = os.WriteFile("/etc/timezone", []byte(tz+"\n"), 0644)
+		}
+		if p.NTP != nil {
+			ntpVal := "false"
+			if *p.NTP {
+				ntpVal = "true"
+			}
+			_, _ = exec.Command("timedatectl", "set-ntp", ntpVal).CombinedOutput()
+		}
+		_ = os.Setenv("TZ", tz)
+		if loc, err := time.LoadLocation(tz); err == nil {
+			time.Local = loc
+		}
+		curTZ, ntpOn, nowStr := readSystemTimezone()
+		b, _ := json.Marshal(map[string]any{
+			"timezone":    curTZ,
+			"ntp":         ntpOn,
+			"server_time": nowStr,
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: b}
+
 	case "php.versions":
 		vers := r.phpMgr.InstalledVersions()
 		b, _ := json.Marshal(map[string]any{"versions": vers})
@@ -1834,3 +1886,57 @@ tr:hover td {
   #content { margin: 10px !important; }
 }
 `
+
+func isValidTimezoneName(tz string) bool {
+	if tz == "" || len(tz) > 64 || strings.Contains(tz, "..") || strings.HasPrefix(tz, "/") || strings.HasSuffix(tz, "/") {
+		return false
+	}
+	parts := strings.Split(tz, "/")
+	if len(parts) > 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+'
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func readSystemTimezone() (string, bool, string) {
+	tz := ""
+	if out, err := exec.Command("timedatectl", "show", "-p", "Timezone", "--value").Output(); err == nil {
+		tz = strings.TrimSpace(string(out))
+	}
+	if tz == "" {
+		if b, err := os.ReadFile("/etc/timezone"); err == nil {
+			tz = strings.TrimSpace(string(b))
+		}
+	}
+	if tz == "" {
+		if link, err := os.Readlink("/etc/localtime"); err == nil {
+			tz = strings.TrimPrefix(link, "/usr/share/zoneinfo/")
+		}
+	}
+	if tz == "" {
+		tz = "UTC"
+	}
+	ntpOn := false
+	if out, err := exec.Command("timedatectl", "show", "-p", "NTP", "--value").Output(); err == nil {
+		ntpOn = strings.TrimSpace(string(out)) == "yes"
+	}
+	nowStr := time.Now().Format("2006-01-02 15:04:05 MST (-07:00)")
+	if out, err := exec.Command("date", "+%Y-%m-%d %H:%M:%S %Z (%z)").Output(); err == nil {
+		if s := strings.TrimSpace(string(out)); s != "" {
+			nowStr = s
+		}
+	}
+	return tz, ntpOn, nowStr
+}
