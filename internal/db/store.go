@@ -349,6 +349,11 @@ func (s *Store) UpdateWebsitePHP(domain, version string) error {
 	return err
 }
 
+func (s *Store) UpdateWebsiteDocRoot(domain, docRoot string) error {
+	_, err := s.db.Exec(`UPDATE websites SET doc_root = ? WHERE domain = ?`, docRoot, domain)
+	return err
+}
+
 func (s *Store) UpdateWebsiteStatus(domain, status string) error {
 	_, err := s.db.Exec(`UPDATE websites SET status = ? WHERE domain = ?`, status, domain)
 	return err

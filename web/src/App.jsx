@@ -1063,6 +1063,23 @@ export default function App() {
     })
   }
 
+  async function handleSetSiteDocRoot(mode) {
+    if (!managedSite) return
+    await withBusy(`site.docroot.${mode}`, async () => {
+      const res = await apiFetch('/api/v1/websites/docroot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: managedSite.domain, mode }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal mengubah Document Root')
+      setManagedSite((prev) => (prev ? { ...prev, doc_root: data.doc_root || prev.doc_root } : prev))
+      setSiteMsg(`Document Root ${managedSite.domain} diubah ke mode ${mode === 'laravel' ? 'Laravel (public_html/public)' : 'Standard (public_html)'}`)
+      pushToast('success', `Document Root diubah ke ${mode === 'laravel' ? 'Laravel (public/)' : 'Standard (public_html)'}!`)
+      loadWebsites()
+    })
+  }
+
   async function handleDeleteWebsite(domain, engine) {
     const ok = await askConfirm('Hapus Website', `Hapus website ${domain} beserta konfigurasi virtual host-nya?`, true)
     if (!ok) return
@@ -2266,7 +2283,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.36</span>
+            <span>NusaPanel v1.0.37</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -2616,15 +2633,52 @@ export default function App() {
             )}
 
             {siteTab === 'config' && (
-              <div className="glass-panel rounded-2xl p-5 space-y-3">
-                <h3 className="text-sm font-bold text-slate-800">Change PHP Version — {managedSite.domain}</h3>
-                {siteMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteMsg}</div>}
-                <div className="flex gap-2">
-                  {['8.2', '8.3', '8.4'].map((v) => (
-                    <button key={v} onClick={() => handleChangeSitePHP(managedSite.domain, managedSite.web_engine, v)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs">
-                      Set PHP {v}
+              <div className="space-y-4">
+                <div className="glass-panel rounded-2xl p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Document Root Mode — {managedSite.domain}</h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Path aktif: <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">{managedSite.doc_root}</code>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSetSiteDocRoot('standard')}
+                      disabled={!!busyKey}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold border transition ${
+                        !String(managedSite.doc_root || '').endsWith('/public')
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Standard (public_html) — WordPress / PHP / HTML
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => handleSetSiteDocRoot('laravel')}
+                      disabled={!!busyKey}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold border transition ${
+                        String(managedSite.doc_root || '').endsWith('/public')
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Laravel Mode (public_html/public)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="glass-panel rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-800">Change PHP Version — {managedSite.domain}</h3>
+                  {siteMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteMsg}</div>}
+                  <div className="flex gap-2">
+                    {['8.2', '8.3', '8.4'].map((v) => (
+                      <button key={v} onClick={() => handleChangeSitePHP(managedSite.domain, managedSite.web_engine, v)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs">
+                        Set PHP {v}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

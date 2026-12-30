@@ -774,6 +774,48 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("POST /api/v1/websites/docroot", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain string `json:"domain"`
+			Mode   string `json:"mode"` // "standard" | "laravel"
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Domain) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "domain tidak valid"})
+			return
+		}
+		if req.Mode != "standard" && req.Mode != "laravel" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode harus standard atau laravel"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		ownerUser, err := store.GetUsernameByID(site.UserID)
+		if err != nil || ownerUser == "" {
+			ownerUser = u.Username
+		}
+		var res struct {
+			DocRoot string `json:"doc_root"`
+		}
+		if err := agentClient.Call("vhost.set_docroot", map[string]any{
+			"domain": site.Domain,
+			"user":   ownerUser,
+			"engine": site.WebEngine,
+			"mode":   req.Mode,
+		}, &res); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal mengubah document root: "+err.Error(), err)
+			return
+		}
+		if res.DocRoot != "" {
+			_ = store.UpdateWebsiteDocRoot(site.Domain, res.DocRoot)
+		}
+		store.LogAudit(&u.ID, "website.docroot", site.Domain+" -> "+req.Mode, clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "doc_root": res.DocRoot})
+	}))
+
 	mux.HandleFunc("GET /api/v1/websites/usage", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		domain := strings.TrimSpace(r.URL.Query().Get("domain"))
 		u := auth.UserFromContext(r.Context())

@@ -503,6 +503,65 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		_ = drv.Reload()
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "vhost.set_docroot":
+		var p struct {
+			Domain string `json:"domain"`
+			User   string `json:"user"`
+			Engine string `json:"engine"`
+			Mode   string `json:"mode"` // "standard" | "laravel"
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		baseHTML := filepath.Join("/home", p.User, "web", p.Domain, "public_html")
+		laravelPub := filepath.Join(baseHTML, "public")
+		newRoot := baseHTML
+		if p.Mode == "laravel" {
+			newRoot = laravelPub
+			_ = os.MkdirAll(laravelPub, 0o755)
+		}
+		fixDocRootPerms(r.osInfo.ID, baseHTML)
+
+		updated := false
+		for _, cfgPath := range []string{
+			fmt.Sprintf("/etc/nginx/conf.d/%s.conf", p.Domain),
+			fmt.Sprintf("/etc/nginx/sites-available/%s.conf", p.Domain),
+			fmt.Sprintf("/etc/httpd/conf.d/%s.conf", p.Domain),
+			fmt.Sprintf("/etc/apache2/sites-available/%s.conf", p.Domain),
+		} {
+			raw, err := os.ReadFile(cfgPath)
+			if err != nil {
+				continue
+			}
+			txt := string(raw)
+			txt = strings.ReplaceAll(txt, laravelPub, baseHTML)
+			if p.Mode == "laravel" {
+				txt = strings.ReplaceAll(txt, baseHTML, laravelPub)
+			}
+			if err := os.WriteFile(cfgPath, []byte(txt), 0o644); err == nil {
+				updated = true
+			}
+		}
+		if !updated {
+			return ipc.Response{ID: req.ID, OK: false, Error: "file konfigurasi vhost tidak ditemukan"}
+		}
+		var drv webdrv.WebEngineDriver = r.nginx
+		if p.Engine == "apache" {
+			drv = r.apache
+		}
+		if err := drv.TestConfig(); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("vhost config test failed: %v", err)}
+		}
+		_ = drv.Reload()
+		resBytes, _ := json.Marshal(map[string]any{"doc_root": newRoot})
+		return ipc.Response{ID: req.ID, OK: true, Result: resBytes}
+
 	case "panel.enable_ssl":
 		var p struct {
 			Domain    string `json:"domain"`
