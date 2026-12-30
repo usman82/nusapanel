@@ -135,7 +135,7 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 			// Fallback for containers/WSL without systemd-timedated
 			_ = os.Remove("/etc/localtime")
 			if linkErr := os.Symlink(zoneFile, "/etc/localtime"); linkErr != nil {
-				return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("failed to set timezone: %v (%s)", err, strings.TrimSpace(string(out))) }
+				return ipc.Response{ID: req.ID, OK: false, Error: fmt.Sprintf("failed to set timezone: %v (%s)", err, strings.TrimSpace(string(out)))}
 			}
 			_ = os.WriteFile("/etc/timezone", []byte(tz+"\n"), 0644)
 		}
