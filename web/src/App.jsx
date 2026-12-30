@@ -250,6 +250,12 @@ export default function App() {
   const [siteAutoDB, setSiteAutoDB] = useState(false)
   const [siteAutoApp, setSiteAutoApp] = useState('')
   const [siteOwnerId, setSiteOwnerId] = useState('')
+  const [siteQuotaStorageMB, setSiteQuotaStorageMB] = useState(0)
+  const [siteQuotaBWGB, setSiteQuotaBWGB] = useState(0)
+  const [siteLimitRAMMB, setSiteLimitRAMMB] = useState(0)
+  const [siteLimitCPUPct, setSiteLimitCPUPct] = useState(0)
+  const [siteUsage, setSiteUsage] = useState(null)
+  const [editLimits, setEditLimits] = useState({ quota_storage_mb: 0, quota_bw_gb: 0, limit_ram_mb: 0, limit_cpu_pct: 0 })
   const [siteResultModal, setSiteResultModal] = useState(null)
 
   // Domain Access Control (Multi-User)
@@ -964,6 +970,10 @@ export default function App() {
           runtime_version: siteRuntimeVer,
           proxy_port: Number(siteProxyPort) || 0,
           owner_user_id: Number(siteOwnerId) || 0,
+          quota_storage_mb: Number(siteQuotaStorageMB) || 0,
+          quota_bw_gb: Number(siteQuotaBWGB) || 0,
+          limit_ram_mb: Number(siteLimitRAMMB) || 0,
+          limit_cpu_pct: Number(siteLimitCPUPct) || 0,
         }),
       })
       const data = await res.json()
@@ -1015,6 +1025,37 @@ export default function App() {
       }
       loadWebsites()
       loadInsights()
+    })
+  }
+
+  async function loadSiteUsage(domain) {
+    if (!domain) return
+    try {
+      const res = await apiFetch(`/api/v1/websites/usage?domain=${encodeURIComponent(domain)}`)
+      if (res.ok) setSiteUsage(await res.json())
+    } catch {}
+  }
+
+  async function handleSaveSiteLimits(e) {
+    e.preventDefault()
+    if (!managedSite) return
+    await withBusy('site.limits', async () => {
+      const res = await apiFetch('/api/v1/websites/limits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain: managedSite.domain,
+          quota_storage_mb: Number(editLimits.quota_storage_mb) || 0,
+          quota_bw_gb: Number(editLimits.quota_bw_gb) || 0,
+          limit_ram_mb: Number(editLimits.limit_ram_mb) || 0,
+          limit_cpu_pct: Number(editLimits.limit_cpu_pct) || 0,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) return pushToast('error', data.error || 'Gagal menyimpan limit resource')
+      pushToast('success', `Limit resource ${managedSite.domain} disimpan (0 = Unlimited)`)
+      loadWebsites()
+      loadSiteUsage(managedSite.domain)
     })
   }
 
@@ -2129,7 +2170,7 @@ export default function App() {
             </div>
           </div>
           <div className="px-2 flex items-center justify-between text-[10px] text-slate-400">
-            <span>NusaPanel v1.0.32</span>
+            <span>NusaPanel v1.0.33</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">● Online</span>
           </div>
           <div className="text-[10px] text-emerald-700 px-2 flex items-center gap-1.5">
@@ -2269,9 +2310,11 @@ export default function App() {
                 <h2 className="text-lg font-bold text-slate-900">List Websites</h2>
                 <p className="text-xs text-slate-500">Kelola, pantau SSL, edit file, atau ubah versi PHP setiap website.</p>
               </div>
-              <button onClick={() => setShowCreateSite(!showCreateSite)} className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2 shadow-sm">
-                {showCreateSite ? 'Tutup Form' : '+ Create Website'}
-              </button>
+              {(user?.role === 'superadmin' || user?.role === 'reseller') && (
+                <button onClick={() => setShowCreateSite(!showCreateSite)} className="rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-semibold text-xs px-4 py-2 shadow-sm">
+                  {showCreateSite ? 'Tutup Form' : '+ Create Website'}
+                </button>
+              )}
             </div>
 
             {siteMsg && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">{siteMsg}</div>}
@@ -2311,6 +2354,27 @@ export default function App() {
                     </select>
                   </div>
                 )}
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-700">Limit Resource Website <span className="font-normal text-emerald-700">(0 = Unlimited / Tidak Dibatasi)</span></div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+                    <div>
+                      <label className="text-[10px] text-slate-500 block mb-1">Storage Limit (MB)</label>
+                      <input type="number" min={0} value={siteQuotaStorageMB} onChange={(e) => setSiteQuotaStorageMB(e.target.value)} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 block mb-1">Bandwidth (GB)</label>
+                      <input type="number" min={0} value={siteQuotaBWGB} onChange={(e) => setSiteQuotaBWGB(e.target.value)} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 block mb-1">RAM PHP (MB)</label>
+                      <input type="number" min={0} value={siteLimitRAMMB} onChange={(e) => setSiteLimitRAMMB(e.target.value)} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 block mb-1">CPU Limit (%)</label>
+                      <input type="number" min={0} value={siteLimitCPUPct} onChange={(e) => setSiteLimitCPUPct(e.target.value)} className="glass-input w-full rounded-xl px-2.5 py-1.5 text-xs" />
+                    </div>
+                  </div>
+                </div>
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
                   <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
                     <input
@@ -2366,10 +2430,15 @@ export default function App() {
                           </span>
                           <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-medium">{w.web_engine}</span>
                           <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">{w.runtime_type} {w.runtime_version}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                            {(!w.quota_storage_mb && !w.quota_bw_gb && !w.limit_ram_mb && !w.limit_cpu_pct)
+                              ? '∞ Unlimited'
+                              : `Disk:${w.quota_storage_mb || '∞'}MB • BW:${w.quota_bw_gb || '∞'}GB • RAM:${w.limit_ram_mb || '∞'}MB • CPU:${w.limit_cpu_pct || '∞'}%`}
+                          </span>
                           {w.status === 'suspended' && <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">SUSPENDED</span>}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button onClick={() => { setManagedSite(w); setSiteTab('overview'); setSslMsg('') }} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-white font-semibold">Manage</button>
+                          <button onClick={() => { setManagedSite(w); setSiteTab('overview'); setSslMsg(''); setEditLimits({ quota_storage_mb: w.quota_storage_mb || 0, quota_bw_gb: w.quota_bw_gb || 0, limit_ram_mb: w.limit_ram_mb || 0, limit_cpu_pct: w.limit_cpu_pct || 0 }); loadSiteUsage(w.domain) }} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-white font-semibold">Manage</button>
                           <button onClick={() => openMembersModal(w.domain)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium" title="Berikan hak akses domain ini ke user lain">
                             <Users className="w-3.5 h-3.5" /> Akses
                           </button>
@@ -2412,6 +2481,7 @@ export default function App() {
                 { id: 'overview', label: 'Overview' },
                 { id: 'ssl', label: 'SSL & Auto-Renew' },
                 { id: 'config', label: 'Config & Change PHP' },
+                { id: 'limits', label: 'Resource Limits' },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -2460,6 +2530,69 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {siteTab === 'limits' && (
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Resource Limits & Usage — {managedSite.domain}</h3>
+                    <p className="text-[11px] text-slate-500">Atur nilai <strong>0</strong> untuk mode <strong>Unlimited / Tidak Dibatasi</strong>.</p>
+                  </div>
+                  <button type="button" onClick={() => loadSiteUsage(managedSite.domain)} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50">
+                    <RefreshCw className="w-3.5 h-3.5 inline mr-1" /> Cek Pemakaian
+                  </button>
+                </div>
+
+                {siteUsage && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-xl bg-white/80 border border-slate-200 p-3.5 space-y-1.5">
+                      <div className="flex justify-between font-semibold text-slate-700">
+                        <span>Storage Terpakai</span>
+                        <span>{Number(siteUsage.storage_used_mb || 0).toFixed(2)} MB / {siteUsage.quota_storage_mb > 0 ? `${siteUsage.quota_storage_mb} MB` : '∞ Unlimited'}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div className="h-full bg-emerald-500" style={{ width: siteUsage.quota_storage_mb > 0 ? `${Math.min(100, (siteUsage.storage_used_mb / siteUsage.quota_storage_mb) * 100)}%` : '15%' }} />
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white/80 border border-slate-200 p-3.5 space-y-1.5">
+                      <div className="flex justify-between font-semibold text-slate-700">
+                        <span>Estimasi Bandwidth</span>
+                        <span>{Number(siteUsage.bw_used_gb || 0).toFixed(3)} GB / {siteUsage.quota_bw_gb > 0 ? `${siteUsage.quota_bw_gb} GB` : '∞ Unlimited'}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div className="h-full bg-sky-500" style={{ width: siteUsage.quota_bw_gb > 0 ? `${Math.min(100, (siteUsage.bw_used_gb / siteUsage.quota_bw_gb) * 100)}%` : '10%' }} />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {(user?.role === 'superadmin' || user?.role === 'reseller') && (
+                  <form onSubmit={handleSaveSiteLimits} className="space-y-3 pt-1">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      <div>
+                        <label className="text-[11px] font-medium text-slate-600 block mb-1">Storage Limit (MB, 0=∞)</label>
+                        <input type="number" min={0} value={editLimits.quota_storage_mb} onChange={(e) => setEditLimits({ ...editLimits, quota_storage_mb: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-slate-600 block mb-1">Bandwidth (GB, 0=∞)</label>
+                        <input type="number" min={0} value={editLimits.quota_bw_gb} onChange={(e) => setEditLimits({ ...editLimits, quota_bw_gb: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-slate-600 block mb-1">RAM PHP (MB, 0=∞)</label>
+                        <input type="number" min={0} value={editLimits.limit_ram_mb} onChange={(e) => setEditLimits({ ...editLimits, limit_ram_mb: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-slate-600 block mb-1">CPU Limit (%, 0=∞)</label>
+                        <input type="number" min={0} value={editLimits.limit_cpu_pct} onChange={(e) => setEditLimits({ ...editLimits, limit_cpu_pct: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2 text-xs" />
+                      </div>
+                    </div>
+                    <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">
+                      Simpan & Terapkan Limit Resource
+                    </button>
+                  </form>
+                )}
               </div>
             )}
 

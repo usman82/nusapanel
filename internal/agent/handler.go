@@ -1243,6 +1243,92 @@ func (r *Router) Dispatch(req ipc.Request) ipc.Response {
 		}
 		return ipc.Response{ID: req.ID, OK: true}
 
+	case "site.usage":
+		var p struct {
+			Domain string `json:"domain"`
+			User   string `json:"user"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		docRoot := filepath.Join("/home", p.User, "web", p.Domain, "public_html")
+		var diskBytes int64
+		_ = filepath.WalkDir(docRoot, func(_ string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if info, ierr := d.Info(); ierr == nil {
+				diskBytes += info.Size()
+			}
+			return nil
+		})
+		// Estimate transfer from access logs (nginx / httpd)
+		var logBytes int64
+		for _, logPath := range []string{
+			fmt.Sprintf("/var/log/nginx/%s.access.log", p.Domain),
+			fmt.Sprintf("/var/log/httpd/%s-access.log", p.Domain),
+			fmt.Sprintf("/var/log/apache2/%s-access.log", p.Domain),
+		} {
+			if st, serr := os.Stat(logPath); serr == nil {
+				// Approximate bandwidth served from log activity + bytes
+				logBytes += st.Size() * 12
+			}
+		}
+		resBytes, _ := json.Marshal(map[string]any{
+			"storage_used_mb": float64(diskBytes) / 1024 / 1024,
+			"bw_used_gb":      float64(logBytes) / 1024 / 1024 / 1024,
+		})
+		return ipc.Response{ID: req.ID, OK: true, Result: resBytes}
+
+	case "site.apply_limits":
+		var p struct {
+			Domain     string `json:"domain"`
+			User       string `json:"user"`
+			PHPVersion string `json:"php_version"`
+			LimitRAMMB int    `json:"limit_ram_mb"`
+			LimitCPU   int    `json:"limit_cpu_pct"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: "invalid params"}
+		}
+		if err := ipc.ValidateDomain(p.Domain); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if err := ipc.ValidateUsername(p.User); err != nil {
+			return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if phpdrv.IsValidVersion(p.PHPVersion) {
+			maxCh := 0 // 0 => default 10 (unlimited/standard)
+			if p.LimitCPU > 0 {
+				maxCh = p.LimitCPU / 15
+				if maxCh < 2 {
+					maxCh = 2
+				}
+				if maxCh > 50 {
+					maxCh = 50
+				}
+			}
+			sock := r.phpMgr.SocketPath(p.Domain, p.PHPVersion)
+			if err := r.phpMgr.EnsurePool(phpdrv.PoolSpec{
+				Domain:        p.Domain,
+				User:          p.User,
+				Version:       p.PHPVersion,
+				SocketPath:    sock,
+				MemoryLimitMB: p.LimitRAMMB,
+				MaxChildren:   maxCh,
+			}); err != nil {
+				return ipc.Response{ID: req.ID, OK: false, Error: err.Error()}
+			}
+			_ = r.phpMgr.Reload(p.PHPVersion)
+		}
+		return ipc.Response{ID: req.ID, OK: true}
+
 	default:
 		return ipc.Response{ID: req.ID, OK: false, Error: "unknown method: " + req.Method}
 	}

@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS websites (
     ssl_enabled INTEGER NOT NULL DEFAULT 0,
     ssl_provider TEXT NOT NULL DEFAULT 'none',
     ssl_auto_renew INTEGER NOT NULL DEFAULT 0,
+    quota_storage_mb INTEGER NOT NULL DEFAULT 0,
+    quota_bw_gb INTEGER NOT NULL DEFAULT 0,
+    limit_ram_mb INTEGER NOT NULL DEFAULT 0,
+    limit_cpu_pct INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

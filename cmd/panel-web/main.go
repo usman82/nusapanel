@@ -649,7 +649,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"websites": sites})
 	}))
 
-	mux.HandleFunc("POST /api/v1/websites", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v1/websites", authMgr.RequirePerm("site.create", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Domain         string `json:"domain"`
 			Engine         string `json:"engine"`
@@ -657,6 +657,10 @@ func main() {
 			RuntimeVersion string `json:"runtime_version"`
 			ProxyPort      int    `json:"proxy_port"`
 			OwnerUserID    int64  `json:"owner_user_id"`
+			QuotaStorageMB int    `json:"quota_storage_mb"`
+			QuotaBWGB      int    `json:"quota_bw_gb"`
+			LimitRAMMB     int    `json:"limit_ram_mb"`
+			LimitCPUPct    int    `json:"limit_cpu_pct"`
 		}
 		if err := decodeJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -710,8 +714,95 @@ func main() {
 			writeErr(w, http.StatusBadRequest, "failed to save website", err)
 			return
 		}
+		if req.QuotaStorageMB > 0 || req.QuotaBWGB > 0 || req.LimitRAMMB > 0 || req.LimitCPUPct > 0 {
+			_ = store.UpdateWebsiteLimits(site.Domain, req.QuotaStorageMB, req.QuotaBWGB, req.LimitRAMMB, req.LimitCPUPct)
+			site.QuotaStorageMB = req.QuotaStorageMB
+			site.QuotaBWGB = req.QuotaBWGB
+			site.LimitRAMMB = req.LimitRAMMB
+			site.LimitCPUPct = req.LimitCPUPct
+			if req.LimitRAMMB > 0 || req.LimitCPUPct > 0 {
+				_ = agentClient.Call("site.apply_limits", map[string]any{
+					"domain":        site.Domain,
+					"user":          targetUsername,
+					"php_version":   site.RuntimeVersion,
+					"limit_ram_mb":  req.LimitRAMMB,
+					"limit_cpu_pct": req.LimitCPUPct,
+				}, nil)
+			}
+		}
 		store.LogAudit(&u.ID, "website.create", req.Domain, clientIP(r))
 		writeJSON(w, http.StatusCreated, map[string]any{"website": site})
+	}))
+
+	mux.HandleFunc("POST /api/v1/websites/limits", authMgr.RequirePerm("site.create", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Domain         string `json:"domain"`
+			QuotaStorageMB int    `json:"quota_storage_mb"`
+			QuotaBWGB      int    `json:"quota_bw_gb"`
+			LimitRAMMB     int    `json:"limit_ram_mb"`
+			LimitCPUPct    int    `json:"limit_cpu_pct"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Domain) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "domain tidak valid"})
+			return
+		}
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(req.Domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		if err := store.UpdateWebsiteLimits(site.Domain, req.QuotaStorageMB, req.QuotaBWGB, req.LimitRAMMB, req.LimitCPUPct); err != nil {
+			writeErr(w, http.StatusInternalServerError, "gagal menyimpan limit resource", err)
+			return
+		}
+		ownerUser, err := store.GetUsernameByID(site.UserID)
+		if err != nil || ownerUser == "" {
+			ownerUser = u.Username
+		}
+		if err := agentClient.Call("site.apply_limits", map[string]any{
+			"domain":        site.Domain,
+			"user":          ownerUser,
+			"php_version":   site.RuntimeVersion,
+			"limit_ram_mb":  req.LimitRAMMB,
+			"limit_cpu_pct": req.LimitCPUPct,
+		}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal menerapkan limit ke service", err)
+			return
+		}
+		store.LogAudit(&u.ID, "website.limits", fmt.Sprintf("%s storage=%dMB bw=%dGB ram=%dMB cpu=%d%%", site.Domain, req.QuotaStorageMB, req.QuotaBWGB, req.LimitRAMMB, req.LimitCPUPct), clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("GET /api/v1/websites/usage", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+		u := auth.UserFromContext(r.Context())
+		site, err := store.GetWebsiteForUser(domain, u.ID, isPrivileged(u))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "website tidak ditemukan"})
+			return
+		}
+		ownerUser, err := store.GetUsernameByID(site.UserID)
+		if err != nil || ownerUser == "" {
+			ownerUser = u.Username
+		}
+		var usage struct {
+			StorageUsedMB float64 `json:"storage_used_mb"`
+			BWUsedGB      float64 `json:"bw_used_gb"`
+		}
+		if err := agentClient.Call("site.usage", map[string]any{"domain": site.Domain, "user": ownerUser}, &usage); err != nil {
+			writeErr(w, http.StatusBadGateway, "gagal menghitung pemakaian resource", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"domain":           site.Domain,
+			"storage_used_mb":  usage.StorageUsedMB,
+			"bw_used_gb":       usage.BWUsedGB,
+			"quota_storage_mb": site.QuotaStorageMB,
+			"quota_bw_gb":      site.QuotaBWGB,
+			"limit_ram_mb":     site.LimitRAMMB,
+			"limit_cpu_pct":    site.LimitCPUPct,
+		})
 	}))
 
 	mux.HandleFunc("GET /api/v1/websites/members", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -1573,8 +1664,26 @@ func main() {
 			writeErr(w, http.StatusBadRequest, "failed to read upload", err)
 			return
 		}
-		relPath := filepath.Join(r.FormValue("dir"), filepath.Base(hdr.Filename))
+		dirClean := strings.TrimLeft(filepath.ToSlash(filepath.Clean("/"+r.FormValue("dir"))), "/")
 		u := auth.UserFromContext(r.Context())
+		if parts := strings.SplitN(dirClean, "/", 2); len(parts) > 0 && parts[0] != "" && parts[0] != "." {
+			if site, serr := store.GetWebsiteForUser(parts[0], u.ID, isPrivileged(u)); serr == nil && site.QuotaStorageMB > 0 {
+				ownerUser, _ := store.GetUsernameByID(site.UserID)
+				if ownerUser == "" {
+					ownerUser = u.Username
+				}
+				var usage struct {
+					StorageUsedMB float64 `json:"storage_used_mb"`
+				}
+				if agentClient.Call("site.usage", map[string]any{"domain": site.Domain, "user": ownerUser}, &usage) == nil {
+					if usage.StorageUsedMB+(float64(len(b))/1024/1024) > float64(site.QuotaStorageMB) {
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("Kuota storage domain %s (%d MB) sudah penuh", site.Domain, site.QuotaStorageMB)})
+						return
+					}
+				}
+			}
+		}
+		relPath := filepath.Join(r.FormValue("dir"), filepath.Base(hdr.Filename))
 		if err := agentClient.CallWithTimeout("file.write", map[string]any{
 			"user":        u.Username,
 			"rel_path":    relPath,

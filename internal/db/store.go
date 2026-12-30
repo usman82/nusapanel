@@ -38,6 +38,10 @@ type Website struct {
 	SSLEnabled     bool      `json:"ssl_enabled"`
 	SSLProvider    string    `json:"ssl_provider"`
 	SSLAutoRenew   bool      `json:"ssl_auto_renew"`
+	QuotaStorageMB int       `json:"quota_storage_mb"`
+	QuotaBWGB      int       `json:"quota_bw_gb"`
+	LimitRAMMB     int       `json:"limit_ram_mb"`
+	LimitCPUPct    int       `json:"limit_cpu_pct"`
 	Status         string    `json:"status"`
 	CreatedAt      time.Time `json:"created_at"`
 }
@@ -102,6 +106,10 @@ func Open(dataDir string) (*Store, error) {
 	_, _ = conn.Exec(`ALTER TABLE databases ADD COLUMN remote_host TEXT NOT NULL DEFAULT 'localhost'`)
 	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN ssl_provider TEXT NOT NULL DEFAULT 'none'`)
 	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN ssl_auto_renew INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN quota_storage_mb INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN quota_bw_gb INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN limit_ram_mb INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE websites ADD COLUMN limit_cpu_pct INTEGER NOT NULL DEFAULT 0`)
 
 	_ = os.Chmod(dbPath, 0o600)
 	return &Store{db: conn}, nil
@@ -264,11 +272,11 @@ func (s *Store) GetWebsiteForUser(domain string, userID int64, isAdmin bool) (*W
 	var w Website
 	var sslInt, renewInt int
 	var err error
-	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites WHERE domain = ?`
+	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, quota_storage_mb, quota_bw_gb, limit_ram_mb, limit_cpu_pct, status, created_at FROM websites WHERE domain = ?`
 	if isAdmin {
-		err = s.db.QueryRow(base, domain).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base, domain).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.QuotaStorageMB, &w.QuotaBWGB, &w.LimitRAMMB, &w.LimitCPUPct, &w.Status, &w.CreatedAt)
 	} else {
-		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, domain, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, domain, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.QuotaStorageMB, &w.QuotaBWGB, &w.LimitRAMMB, &w.LimitCPUPct, &w.Status, &w.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -282,11 +290,11 @@ func (s *Store) GetWebsiteByIDForUser(id, userID int64, isAdmin bool) (*Website,
 	var w Website
 	var sslInt, renewInt int
 	var err error
-	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites WHERE id = ?`
+	base := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, quota_storage_mb, quota_bw_gb, limit_ram_mb, limit_cpu_pct, status, created_at FROM websites WHERE id = ?`
 	if isAdmin {
-		err = s.db.QueryRow(base, id).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base, id).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.QuotaStorageMB, &w.QuotaBWGB, &w.LimitRAMMB, &w.LimitCPUPct, &w.Status, &w.CreatedAt)
 	} else {
-		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, id, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt)
+		err = s.db.QueryRow(base+` AND (user_id = ? OR id IN (SELECT website_id FROM website_members WHERE user_id = ?))`, id, userID, userID).Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.QuotaStorageMB, &w.QuotaBWGB, &w.LimitRAMMB, &w.LimitCPUPct, &w.Status, &w.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -297,7 +305,7 @@ func (s *Store) GetWebsiteByIDForUser(id, userID int64, isAdmin bool) (*Website,
 }
 
 func (s *Store) ListWebsites(userID int64, isAdmin bool) ([]Website, error) {
-	query := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, status, created_at FROM websites`
+	query := `SELECT id, user_id, domain, doc_root, web_engine, runtime_type, runtime_version, ssl_enabled, ssl_provider, ssl_auto_renew, quota_storage_mb, quota_bw_gb, limit_ram_mb, limit_cpu_pct, status, created_at FROM websites`
 	var rows *sql.Rows
 	var err error
 	if isAdmin {
@@ -314,7 +322,7 @@ func (s *Store) ListWebsites(userID int64, isAdmin bool) ([]Website, error) {
 	for rows.Next() {
 		var w Website
 		var sslInt, renewInt int
-		if err := rows.Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.Status, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.UserID, &w.Domain, &w.DocRoot, &w.WebEngine, &w.RuntimeType, &w.RuntimeVersion, &sslInt, &w.SSLProvider, &renewInt, &w.QuotaStorageMB, &w.QuotaBWGB, &w.LimitRAMMB, &w.LimitCPUPct, &w.Status, &w.CreatedAt); err != nil {
 			return nil, err
 		}
 		w.SSLEnabled = sslInt == 1
@@ -343,6 +351,26 @@ func (s *Store) UpdateWebsitePHP(domain, version string) error {
 
 func (s *Store) UpdateWebsiteStatus(domain, status string) error {
 	_, err := s.db.Exec(`UPDATE websites SET status = ? WHERE domain = ?`, status, domain)
+	return err
+}
+
+func (s *Store) UpdateWebsiteLimits(domain string, storageMB, bwGB, ramMB, cpuPct int) error {
+	if storageMB < 0 {
+		storageMB = 0
+	}
+	if bwGB < 0 {
+		bwGB = 0
+	}
+	if ramMB < 0 {
+		ramMB = 0
+	}
+	if cpuPct < 0 {
+		cpuPct = 0
+	}
+	_, err := s.db.Exec(
+		`UPDATE websites SET quota_storage_mb = ?, quota_bw_gb = ?, limit_ram_mb = ?, limit_cpu_pct = ? WHERE domain = ?`,
+		storageMB, bwGB, ramMB, cpuPct, domain,
+	)
 	return err
 }
 

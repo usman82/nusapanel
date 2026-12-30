@@ -114,19 +114,22 @@ listen.group = {{.ListenOwner}}
 listen.mode = 0666
 
 pm = dynamic
-pm.max_children = 10
-pm.start_servers = 2
+pm.max_children = {{if gt .MaxChildren 0}}{{.MaxChildren}}{{else}}10{{end}}
+pm.start_servers = {{if and (gt .MaxChildren 0) (lt .MaxChildren 2)}}{{.MaxChildren}}{{else}}2{{end}}
 pm.min_spare_servers = 1
-pm.max_spare_servers = 3
-pm.max_requests = 500
+pm.max_spare_servers = {{if and (gt .MaxChildren 0) (lt .MaxChildren 3)}}{{.MaxChildren}}{{else}}3{{end}}
+pm.max_requests = 500{{if gt .MemoryLimitMB 0}}
+php_admin_value[memory_limit] = {{.MemoryLimitMB}}M{{end}}
 `
 
 type PoolSpec struct {
-	Domain      string
-	User        string
-	ListenOwner string
-	Version     string // e.g. "8.2", "8.3", "8.4"
-	SocketPath  string
+	Domain        string
+	User          string
+	ListenOwner   string
+	Version       string // e.g. "8.2", "8.3", "8.4"
+	SocketPath    string
+	MemoryLimitMB int
+	MaxChildren   int
 }
 
 type Manager struct {
