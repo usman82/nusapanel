@@ -1686,8 +1686,35 @@ export default function App() {
             pushToast('error', msg)
             return
           }
-          const cnt = d.files_extracted ?? 0
-          const mb = ((d.bytes_extracted || 0) / 1024 / 1024).toFixed(2)
+          let finalData = d
+          if (d.job_id && d.status === 'running') {
+            while (true) {
+              await new Promise((r) => setTimeout(r, 1500))
+              const stRes = await apiFetch(`/api/v1/files/extract/status?id=${encodeURIComponent(d.job_id)}`)
+              let stData = {}
+              try { stData = await stRes.json() } catch {}
+              if (!stRes.ok) {
+                const msg = stData.error || `Gagal cek status extract (HTTP ${stRes.status})`
+                setExtractModal({ name: targetName, status: 'error', message: msg })
+                setFileMsg(msg)
+                pushToast('error', msg)
+                return
+              }
+              if (stData.status === 'done') {
+                finalData = stData
+                break
+              }
+              if (stData.status === 'error') {
+                const msg = stData.error || 'Extract gagal'
+                setExtractModal({ name: targetName, status: 'error', message: msg })
+                setFileMsg(msg)
+                pushToast('error', msg)
+                return
+              }
+            }
+          }
+          const cnt = finalData.files_extracted ?? 0
+          const mb = ((finalData.bytes_extracted || 0) / 1024 / 1024).toFixed(2)
           const okMsg = cnt > 0
             ? `Berhasil mengekstrak ${cnt} file (${mb} MB) ke folder ini!`
             : 'Arsip berhasil diekstrak ke folder ini!'

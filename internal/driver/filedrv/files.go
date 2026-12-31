@@ -246,8 +246,8 @@ func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) 
 		return 0, 0, err
 	}
 
-	const maxFiles = 50000
-	const maxTotalBytes int64 = 2 << 30 // 2 GiB
+	const maxFiles = 250000
+	const maxTotalBytes int64 = 10 << 30 // 10 GiB
 
 	lower := strings.ToLower(src)
 	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
@@ -274,7 +274,7 @@ func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) 
 			}
 			filesCount++
 			if filesCount > maxFiles {
-				return filesCount, total, errors.New("archive exceeds 50000 files limit")
+				return filesCount, total, errors.New("archive exceeds 250000 files limit")
 			}
 			target, err := SafeJoin(dstDir, hdr.Name)
 			if err != nil {
@@ -300,7 +300,7 @@ func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) 
 				}
 				total += n
 				if total > maxTotalBytes {
-					return filesCount, total, errors.New("archive exceeds 2 GB extraction limit")
+					return filesCount, total, errors.New("archive exceeds 10 GB extraction limit")
 				}
 			}
 		}
@@ -339,7 +339,7 @@ func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) 
 			return 0, 0, err
 		}
 		if n > maxTotalBytes {
-			return 1, n, errors.New("gzip exceeds 2 GB extraction limit")
+			return 1, n, errors.New("gzip exceeds 10 GB extraction limit")
 		}
 		return 1, n, nil
 	}
@@ -351,7 +351,7 @@ func ExtractArchive(baseDir, archiveRel, destDirRel string) (int, int64, error) 
 	defer r.Close()
 
 	if len(r.File) > maxFiles {
-		return 0, 0, errors.New("zip archive exceeds 50000 files limit")
+		return 0, 0, errors.New("zip archive exceeds 250000 files limit")
 	}
 
 	var total int64

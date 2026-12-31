@@ -1956,6 +1956,17 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	type extractJobState struct {
+		UserID         int64     `json:"-"`
+		Status         string    `json:"status"`
+		FilesExtracted int       `json:"files_extracted"`
+		BytesExtracted int64     `json:"bytes_extracted"`
+		Error          string    `json:"error,omitempty"`
+		UpdatedAt      time.Time `json:"-"`
+	}
+	var extractMu sync.Mutex
+	extractJobs := map[string]*extractJobState{}
+
 	mux.HandleFunc("POST /api/v1/files/extract", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ZipRel  string `json:"zip_rel"`
@@ -1966,16 +1977,62 @@ func main() {
 			return
 		}
 		u := auth.UserFromContext(r.Context())
-		var res map[string]any
-		if err := agentClient.CallWithTimeout("file.extract", map[string]any{"user": u.Username, "zip_rel": req.ZipRel, "dest_rel": req.DestRel}, &res, 5*time.Minute); err != nil {
-			writeErr(w, http.StatusBadGateway, "extract gagal: "+err.Error(), err)
+		jobID := fmt.Sprintf("ext-%d-%d", u.ID, time.Now().UnixNano())
+		job := &extractJobState{
+			UserID:    u.ID,
+			Status:    "running",
+			UpdatedAt: time.Now(),
+		}
+		extractMu.Lock()
+		// Prune completed jobs older than 1 hour
+		for k, v := range extractJobs {
+			if v.Status != "running" && time.Since(v.UpdatedAt) > time.Hour {
+				delete(extractJobs, k)
+			}
+		}
+		extractJobs[jobID] = job
+		extractMu.Unlock()
+
+		go func(uid int64, uname, zipRel, destRel string, j *extractJobState) {
+			var res map[string]any
+			err := agentClient.CallWithTimeout("file.extract", map[string]any{
+				"user":     uname,
+				"zip_rel":  zipRel,
+				"dest_rel": destRel,
+			}, &res, 15*time.Minute)
+			extractMu.Lock()
+			defer extractMu.Unlock()
+			j.UpdatedAt = time.Now()
+			if err != nil {
+				j.Status = "error"
+				j.Error = err.Error()
+				return
+			}
+			if v, ok := res["files_extracted"].(float64); ok {
+				j.FilesExtracted = int(v)
+			}
+			if v, ok := res["bytes_extracted"].(float64); ok {
+				j.BytesExtracted = int64(v)
+			}
+			j.Status = "done"
+		}(u.ID, u.Username, req.ZipRel, req.DestRel, job)
+
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "job_id": jobID, "status": "running"})
+	}))
+
+	mux.HandleFunc("GET /api/v1/files/extract/status", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		jobID := strings.TrimSpace(r.URL.Query().Get("id"))
+		extractMu.Lock()
+		job, ok := extractJobs[jobID]
+		if !ok || job.UserID != u.ID {
+			extractMu.Unlock()
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "extract job not found"})
 			return
 		}
-		if res == nil {
-			res = map[string]any{}
-		}
-		res["ok"] = true
-		writeJSON(w, http.StatusOK, res)
+		copyJob := *job
+		extractMu.Unlock()
+		writeJSON(w, http.StatusOK, copyJob)
 	}))
 
 	mux.HandleFunc("POST /api/v1/ftp/users", authMgr.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
