@@ -172,6 +172,8 @@ export default function App() {
   const [uploadNotice, setUploadNotice] = useState('')
   const [isUploading, setIsUploading] = useState(false)
   const [extractModal, setExtractModal] = useState(null)
+  const [filesRefreshing, setFilesRefreshing] = useState(false)
+  const [moveCopyModal, setMoveCopyModal] = useState(null)
   const [ftpUser, setFtpUser] = useState('')
   const [ftpSubDir, setFtpSubDir] = useState('')
   const [ftpPass, setFtpPass] = useState('')
@@ -746,18 +748,24 @@ export default function App() {
       setSmtpFrom(d.from || '')
     }
   }
-  async function loadFiles(p = filePath) {
+  async function loadFiles(p = filePath, showFeedback = false) {
+    setFilesRefreshing(true)
     setFileMsg('')
     setFilePath(p)
     setSelectedFiles([])
-    const res = await apiFetch(`/api/v1/files?path=${encodeURIComponent(p)}`)
-    const data = await res.json()
-    if (!res.ok) {
-      setFileMsg(data.error || 'Gagal membaca direktori')
-      setFilesList([])
-      return
+    try {
+      const res = await apiFetch(`/api/v1/files?path=${encodeURIComponent(p)}`)
+      const data = await res.json()
+      if (!res.ok) {
+        setFileMsg(data.error || 'Gagal membaca direktori')
+        setFilesList([])
+        return
+      }
+      setFilesList(data.entries || [])
+      if (showFeedback) pushToast('success', 'Daftar file diperbarui')
+    } finally {
+      setFilesRefreshing(false)
     }
-    setFilesList(data.entries || [])
   }
 
   useEffect(() => {
@@ -1618,31 +1626,24 @@ export default function App() {
         setFileMsg('Item terpilih dihapus')
         loadFiles(filePath)
       })
-    } else if (op === 'rename' || op === 'move') {
-      const dst = window.prompt(op === 'rename' ? 'Nama baru:' : 'Path tujuan baru (relatif):', srcRel)
-      if (!dst) return
+    } else if (op === 'rename') {
+      const dst = window.prompt('Nama baru:', targetName)
+      if (!dst || dst === targetName) return
       await withBusy('file.rename', async () => {
         const res = await apiFetch('/api/v1/files/rename', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ src_rel: srcRel, dst_rel: op === 'rename' && !dst.includes('/') ? joinRel(dst) : dst }),
+          body: JSON.stringify({ src_rel: srcRel, dst_rel: !dst.includes('/') ? joinRel(dst) : dst }),
         })
         const d = await res.json()
-        setFileMsg(res.ok ? 'Berhasil dipindah/ganti nama' : d.error)
+        setFileMsg(res.ok ? 'Berhasil ganti nama' : d.error)
         loadFiles(filePath)
       })
-    } else if (op === 'copy') {
-      const dst = window.prompt('Nama/path salinan:', `${srcRel}.bak`)
-      if (!dst) return
-      await withBusy('file.copy', async () => {
-        const res = await apiFetch('/api/v1/files/copy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ src_rel: srcRel, dst_rel: dst }),
-        })
-        const d = await res.json()
-        setFileMsg(res.ok ? 'Berhasil disalin' : d.error)
-        loadFiles(filePath)
+    } else if (op === 'move' || op === 'copy') {
+      setMoveCopyModal({
+        mode: op,
+        items: [...selectedFiles],
+        dest: filePath || '',
       })
     } else if (op === 'chmod') {
       const mode = window.prompt('Permission oktal (mis. 0755 atau 0644):', '0755')
@@ -1735,6 +1736,53 @@ export default function App() {
       const entry = filesList.find((x) => x.name === targetName)
       if (entry && !entry.is_dir) handleOpenEntry(entry)
     }
+  }
+
+  async function handleConfirmMoveCopy(e) {
+    e.preventDefault()
+    if (!moveCopyModal || moveCopyModal.items.length === 0) return
+    const mode = moveCopyModal.mode
+    let rawDest = (moveCopyModal.dest || '').trim()
+    const homePrefix = `/home/${user?.username}/web/`
+    if (rawDest.startsWith(homePrefix)) {
+      rawDest = rawDest.slice(homePrefix.length)
+    } else if (rawDest === `/home/${user?.username}/web`) {
+      rawDest = ''
+    }
+    rawDest = rawDest.replace(/^\/+|\/+$/g, '')
+    await withBusy(`file.${mode}`, async () => {
+      let okCount = 0
+      let lastErr = ''
+      for (const itemName of moveCopyModal.items) {
+        const srcRel = joinRel(itemName)
+        const dstRel = rawDest ? `${rawDest}/${itemName}` : itemName
+        if (srcRel === dstRel) {
+          lastErr = 'Path tujuan sama dengan sumber'
+          continue
+        }
+        const endpoint = mode === 'move' ? '/api/v1/files/rename' : '/api/v1/files/copy'
+        const res = await apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ src_rel: srcRel, dst_rel: dstRel }),
+        })
+        let d = {}
+        try { d = await res.json() } catch {}
+        if (res.ok) okCount++
+        else lastErr = d.error || `Gagal ${mode} ${itemName}`
+      }
+      if (okCount > 0 && !lastErr) {
+        const msg = `${okCount} item berhasil ${mode === 'move' ? 'dipindahkan' : 'disalin'}!`
+        setFileMsg(msg)
+        pushToast('success', msg)
+        setMoveCopyModal(null)
+      } else {
+        const msg = lastErr || 'Operasi gagal'
+        setFileMsg(msg)
+        pushToast('error', msg)
+      }
+      loadFiles(filePath)
+    })
   }
 
   async function handleResetDbPassword(e) {
@@ -3456,7 +3504,9 @@ export default function App() {
                   <div className="flex gap-1.5 pt-1">
                     <button onClick={() => loadFiles('')} className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-white border border-slate-200 py-1.5 text-[11px] text-slate-700"><Home className="w-3 h-3" /> Home</button>
                     <button onClick={handleUpDir} disabled={!filePath} className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-white border border-slate-200 py-1.5 text-[11px] text-slate-700 disabled:opacity-40"><ArrowLeft className="w-3 h-3" /> Back</button>
-                    <button onClick={() => loadFiles(filePath)} className="inline-flex items-center justify-center rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700"><RefreshCw className="w-3 h-3" /></button>
+                    <button type="button" onClick={() => loadFiles(filePath, true)} disabled={filesRefreshing} title="Refresh daftar file" className="inline-flex items-center justify-center gap-1 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-60">
+                      <RefreshCw className={`w-3 h-3 ${filesRefreshing ? 'animate-spin text-emerald-600' : ''}`} />
+                    </button>
                   </div>
                 </div>
 
@@ -4468,6 +4518,42 @@ export default function App() {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setDbPassModal(null)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Batal</button>
               <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-5 py-2">Simpan Password DB</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Move / Copy Modal */}
+      {moveCopyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+          <form onSubmit={handleConfirmMoveCopy} className="glass-panel w-full max-w-md rounded-3xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                {moveCopyModal.mode === 'move' ? <Move className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-emerald-600" />}
+                {moveCopyModal.mode === 'move' ? 'Pindahkan File / Folder (Move)' : 'Salin File / Folder (Copy)'}
+              </div>
+              <button type="button" onClick={() => setMoveCopyModal(null)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="text-xs text-slate-600">
+              Item terpilih (<span className="font-semibold text-slate-800">{moveCopyModal.items.length}</span>):{' '}
+              <span className="font-mono text-[11px] text-slate-700">{moveCopyModal.items.slice(0, 3).join(', ')}{moveCopyModal.items.length > 3 ? ` +${moveCopyModal.items.length - 3} lainnya` : ''}</span>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700">Folder Tujuan (relatif terhadap /home/{user?.username}/web/)</label>
+              <input
+                type="text"
+                placeholder="Contoh: niagapulse.xyz/public_html"
+                value={moveCopyModal.dest}
+                onChange={(e) => setMoveCopyModal((prev) => ({ ...prev, dest: e.target.value }))}
+                className="glass-input w-full rounded-xl px-3 py-2 text-xs text-slate-800 font-mono"
+              />
+              <p className="text-[11px] text-slate-400">Kosongkan untuk memindahkan/menyalin ke root <code>/home/{user?.username}/web/</code>.</p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setMoveCopyModal(null)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">Batal</button>
+              <button type="submit" disabled={!!busyKey} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs px-4 py-2">
+                {busyKey ? 'Memproses...' : (moveCopyModal.mode === 'move' ? 'Pindahkan Sekarang' : 'Salin Sekarang')}
+              </button>
             </div>
           </form>
         </div>

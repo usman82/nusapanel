@@ -168,6 +168,9 @@ func RenameOrMove(baseDir, srcRel, dstRel string) error {
 	if err != nil {
 		return err
 	}
+	if st, err := os.Stat(dst); err == nil && st.IsDir() {
+		dst = filepath.Join(dst, filepath.Base(src))
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -183,6 +186,42 @@ func CopyPath(baseDir, srcRel, dstRel string) error {
 	if err != nil {
 		return err
 	}
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Stat(dst); err == nil && st.IsDir() {
+		dst = filepath.Join(dst, filepath.Base(src))
+	}
+	if srcInfo.IsDir() {
+		// Prevent copying a directory into itself
+		cleanSrc := filepath.Clean(src)
+		cleanDst := filepath.Clean(dst)
+		if cleanDst == cleanSrc || strings.HasPrefix(cleanDst, cleanSrc+string(filepath.Separator)) {
+			return errors.New("cannot copy directory into itself")
+		}
+		return filepath.WalkDir(src, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(src, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dst, rel)
+			if d.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			return copySingleFile(path, target)
+		})
+	}
+	return copySingleFile(src, dst)
+}
+
+func copySingleFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
